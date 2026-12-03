@@ -29,15 +29,15 @@ import { logActivity } from "../services/activity.js";
 import { registerMember, registerMemberSchema } from "../services/memberRegistration.js";
 import { setMemberReferrer } from "../services/referrals.js";
 import { clearRenewalHold, mockRenewalTestingEnabled, recordMembershipSettlement, runAdminMockRenewal, runAnnualRenewal, setNotPaidCurrentYear } from "../services/renewals.js";
-import { classifyRenewalMember, isActiveServiceMember, renewalAmountCents, renewalCycle } from "../services/renewalLanes.js";
-import { sendRenewalLaneEmails } from "../services/renewalEmails.js";
+import { classifyRenewalMember, owesCurrentYearDues, renewalAmountCents, renewalCycle } from "../services/renewalLanes.js";
+import { ensureAnnualPaymentUrl, sendRenewalLaneEmails } from "../services/renewalEmails.js";
 import { sendMemberEmail, sendPaymentLinkEmail } from "../services/mail.js";
 import { applyTemplateVariables, ensureEmailTemplates } from "../services/emailTemplateStore.js";
 import { loadMemberEmailMergeData } from "../services/memberEmailMerge.js";
 import { ensureOilPrices } from "../services/oilPriceStore.js";
 import { ensureCommunityContent } from "../services/communityStore.js";
 import { computePriceDifference } from "../data/oilPriceSeed.js";
-import { firstRenewalAfterJoin, followingJuneFirst, juneFirstYear, nextJuneFirstAfterSignup } from "../utils/juneBilling.js";
+import { duesCollectionYear, firstRenewalAfterJoin, followingJuneFirst, juneFirstYear, nextJuneFirstAfterSignup } from "../utils/juneBilling.js";
 import { expandStateQuery, US_STATE_ABBR_TO_NAME } from "../utils/stateAbbreviations.js";
 import { activeMemberClause, applyStructuredMemberFilters, isBlankContactEmail, loadReferralCounts } from "../utils/memberListFilters.js";
 import { chargeCard } from "../services/authorizeNet.js";
@@ -894,23 +894,20 @@ async function billingRowsForMember(
   return [...billingEvents, ...legacyPaymentRows(member)];
 }
 
-function membershipPaidForYear(billing: Array<{ billingYear?: unknown; status?: unknown; kind?: unknown }>, year: number) {
-  return billing.some((row) => {
-    const y = typeof row.billingYear === "number" ? row.billingYear : Number(row.billingYear);
-    if (y !== year) return false;
-    if (String(row.kind || "") === "registration") return false;
-    return PAID_MEMBERSHIP_STATUS.has(String(row.status || ""));
-  });
-}
-
-/** Keep the Approach flag aligned with whether this year's membership is paid. */
+/** Keep the Approach flag aligned with the April 1 dues year. */
 async function syncNotPaidFlag(
   member: InstanceType<typeof Member>,
   billing: Array<{ billingYear?: unknown; status?: unknown; kind?: unknown }>
 ) {
-  const lp = (member.legacyProfile || {}) as { waiveFeeLifetime?: boolean };
-  const lifetime = Boolean(member.lifetimeAnnualFeeWaived || member.primaryMemberId || lp.waiveFeeLifetime);
-  const owed = !lifetime && isActiveServiceMember(member) && !membershipPaidForYear(billing, renewalCycle().currentBillingYear);
+  const years: number[] = [];
+  for (const row of billing) {
+    const y = typeof row.billingYear === "number" ? row.billingYear : Number(row.billingYear);
+    if (!Number.isFinite(y)) continue;
+    if (String(row.kind || "") === "registration") continue;
+    if (!PAID_MEMBERSHIP_STATUS.has(String(row.status || ""))) continue;
+    years.push(y);
+  }
+  const owed = owesCurrentYearDues(member, years);
   if (setNotPaidCurrentYear(member, owed)) await member.save();
 }
 
@@ -1916,11 +1913,11 @@ router.post("/members/:id/billing", async (req: AuthedRequest, res) => {
   const body = parsed.data;
   const status = body.waived === "yes" ? "waived" : body.waived === "refund" ? "refund" : "succeeded";
   const paidDate = body.paidDate ? new Date(body.paidDate) : new Date();
-  const coversCurrentYear =
+  const coversDuesYear =
     (status === "succeeded" || status === "waived") &&
     (body.type === "renew" || body.type === "referral") &&
-    body.billingYear >= renewalCycle().currentBillingYear;
-  const clearedNotPaid = coversCurrentYear && setNotPaidCurrentYear(member, false);
+    body.billingYear >= duesCollectionYear();
+  const clearedNotPaid = coversDuesYear && setNotPaidCurrentYear(member, false);
   let memberSaved = false;
 
   // A waived referral line is a referral credit: skip the member's next renewal by
@@ -1985,7 +1982,10 @@ router.post("/members/:id/billing", async (req: AuthedRequest, res) => {
     new mongoose.Types.ObjectId(req.userId!)
   );
 
-  res.json({ ok: true, billing: await refreshedBilling(member), member: renewalSummary(member) });
+  const billing = await refreshedBilling(member);
+  await syncNotPaidFlag(member, billing as Array<{ billingYear?: unknown; status?: unknown; kind?: unknown }>);
+
+  res.json({ ok: true, billing, member: renewalSummary(member) });
 });
 
 router.delete("/members/:id/billing/:billingId", async (req: AuthedRequest, res) => {
@@ -2016,6 +2016,8 @@ router.delete("/members/:id/billing/:billingId", async (req: AuthedRequest, res)
     }
     await member.save();
   }
+
+  await syncNotPaidFlag(member, await billingRowsForMember(member) as Array<{ billingYear?: unknown; status?: unknown; kind?: unknown }>);
 
   await logActivity(
     member._id,
@@ -2308,6 +2310,7 @@ router.get("/renewals/dashboard", async (_req, res) => {
         renewalOnHold: 1,
         renewalHoldReason: 1,
         renewalHoldSince: 1,
+        referralWaiveCredits: 1,
         "legacyProfile.waiveFeeLifetime": 1,
         "legacyProfile.oilWorkbenchStatus": 1,
         "legacyProfile.propaneStatus": 1,
@@ -2362,11 +2365,12 @@ router.get("/renewals/dashboard", async (_req, res) => {
       paidCurrent: lane.paidCurrent,
       paymentFailed: lane.paymentFailed,
       classifiedOnHold: lane.onHold,
+      owesDues: owesCurrentYearDues(mm, paidYearsByMember.get(String(mm._id)), today),
     };
   });
 
   const activeRows = normalized.filter(
-    (m) => m.lifetime || m.isAutoRenewLane || m.isManualLane || m.paidCurrent || m.paymentFailed || m.classifiedOnHold
+    (m) => m.lifetime || m.isAutoRenewLane || m.isManualLane || m.paidCurrent || m.paymentFailed || m.classifiedOnHold || m.owesDues
   );
 
   const lanes = {
@@ -2374,7 +2378,7 @@ router.get("/renewals/dashboard", async (_req, res) => {
     manualRenewalLane: activeRows.filter((m) => m.isManualLane),
     successfullyProcessed: activeRows.filter((m) => m.paidCurrent),
     paymentFailed: activeRows.filter((m) => m.paymentFailed),
-    onHold: activeRows.filter((m) => m.classifiedOnHold),
+    onHold: activeRows.filter((m) => m.owesDues),
   };
 
   const filters = {
@@ -2399,6 +2403,7 @@ router.get("/renewals/dashboard", async (_req, res) => {
       onHoldCount: lanes.onHold.length,
       currentBillingYear: cycle.currentBillingYear,
       nextRenewalYear: cycle.nextRenewalYear,
+      duesCollectionYear: duesCollectionYear(today),
     },
     lanes,
     filters,
@@ -2747,6 +2752,7 @@ const bulkEmailSchema = z.object({
   subject: z.string().min(1),
   body: z.string().min(1),
   html: z.string().optional(),
+  ensurePaymentLink: z.boolean().optional(),
 });
 
 router.post("/members/bulk-email", async (req: AuthedRequest, res) => {
@@ -2761,11 +2767,12 @@ router.post("/members/bulk-email", async (req: AuthedRequest, res) => {
   const html = parsed.data.html;
 
   const members = await Member.find({ _id: { $in: ids }, role: "member" })
-    .select("email legacyProfile firstName lastName")
+    .select("email legacyProfile firstName lastName membershipPlan")
     .lean();
 
   let sent = 0;
   let skipped = 0;
+  const linkYear = duesCollectionYear();
   for (const m of members) {
     const optedOut = Boolean((m.legacyProfile as Record<string, unknown> | undefined)?.emailOptOut);
     const to = String(m.email || "").trim();
@@ -2774,6 +2781,12 @@ router.post("/members/bulk-email", async (req: AuthedRequest, res) => {
       continue;
     }
     const memberId = m._id as mongoose.Types.ObjectId;
+    if (parsed.data.ensurePaymentLink) {
+      await ensureAnnualPaymentUrl(
+        { _id: memberId, membershipPlan: m.membershipPlan, legacyProfile: m.legacyProfile },
+        linkYear
+      );
+    }
     const data = await loadMemberEmailMergeData(memberId);
     await sendMemberEmail(
       memberId,

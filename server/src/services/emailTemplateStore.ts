@@ -60,31 +60,31 @@ const TEMPLATE_DEFINITIONS: Record<EmailTemplateKey, TemplateDefinition> = {
     name: "Payment Failed",
     description: "Sent automatically when an auto-renew card does not go through",
     subject: "Your auto-renew payment did not go through",
-    variables: ["firstName", "amount", "reason", "portalUrl"],
+    variables: ["firstName", "amount", "reason", "portalUrl", "paymentUrl"],
     html:
       "<p>{firstName}, your account is set up to auto-renew, but the payment method on file did not go through" +
       "{reason}.</p>" +
-      "<p>The membership amount was <strong>{amount}</strong>. Please sign in to your portal and update your payment method: " +
-      "<a href=\"{portalUrl}\">{portalUrl}</a></p>",
+      "<p>The membership amount was <strong>{amount}</strong>. Use this link to pay and save a new card. Auto-renew is selected; uncheck it on the form for a one-time payment: " +
+      "<a href=\"{paymentUrl}\">{paymentUrl}</a></p>" +
+      "<p>You can also sign in to your portal: <a href=\"{portalUrl}\">{portalUrl}</a></p>",
     text:
       "{firstName}, your account is set up to auto-renew, but the payment method on file did not go through{reason}.\n\n" +
-      "The membership amount was {amount}. Please sign in to your portal and update your payment method: {portalUrl}",
+      "The membership amount was {amount}. Use this link to pay and save a new card. Auto-renew is selected; uncheck it on the form for a one-time payment: {paymentUrl}\n\n" +
+      "You can also sign in to your portal: {portalUrl}",
   },
   manualRenewal: {
     name: "Manual renewal",
-    description: "No card on file — invite to auto-renew or make a one-time payment",
+    description: "No card on file — pay link defaults to auto-renew, with a one-time option",
     subject: "Your Oil Co-op membership renewal",
     variables: ["firstName", "amount", "portalUrl", "paymentUrl"],
     html:
-      "<p>{firstName}, you do not have a payment method saved for auto-renew.</p>" +
-      "<p>If you would like to sign up for auto-renew, save your payment method in your portal: " +
-      "<a href=\"{portalUrl}\">{portalUrl}</a></p>" +
-      "<p>If you would like to make a one-time payment of <strong>{amount}</strong> and not save the card, you can do that here: " +
-      "<a href=\"{paymentUrl}\">{paymentUrl}</a></p>",
+      "<p>{firstName}, your membership renewal of <strong>{amount}</strong> is due.</p>" +
+      "<p>Pay here: <a href=\"{paymentUrl}\">{paymentUrl}</a>. Auto-renew is selected, so the card is saved for next June. Uncheck that box on the form if this should be a one-time payment.</p>" +
+      "<p>You can also sign in to your portal: <a href=\"{portalUrl}\">{portalUrl}</a></p>",
     text:
-      "{firstName}, you do not have a payment method saved for auto-renew.\n\n" +
-      "If you would like to sign up for auto-renew, save your payment method in your portal: {portalUrl}\n\n" +
-      "If you would like to make a one-time payment of {amount} and not save the card, you can do that here: {paymentUrl}",
+      "{firstName}, your membership renewal of {amount} is due.\n\n" +
+      "Pay here: {paymentUrl}. Auto-renew is selected, so the card is saved for next June. Uncheck that box on the form if this should be a one-time payment.\n\n" +
+      "You can also sign in to your portal: {portalUrl}",
   },
   paymentLink: {
     name: "Payment Link",
@@ -256,7 +256,11 @@ export async function ensureEmailTemplates(): Promise<void> {
       });
       continue;
     }
-    if (existing.subject === REPLACE_UNEDITED_SUBJECT[key]) {
+    const html = String(existing.html || "");
+    const refreshShippedCopy =
+      (key === "manualRenewal" && html.includes("not save the card")) ||
+      (key === "paymentFailed" && html.includes("Please sign in to your portal and update your payment method"));
+    if (existing.subject === REPLACE_UNEDITED_SUBJECT[key] || refreshShippedCopy) {
       existing.name = d.name;
       existing.description = d.description;
       existing.subject = d.subject;

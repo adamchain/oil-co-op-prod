@@ -46,3 +46,23 @@ export function daysUntil(target: Date, from: Date = new Date()): number {
 export function juneFirstYear(year: number): Date {
   return new Date(Date.UTC(year, 5, 1, 12, 0, 0));
 }
+
+/**
+ * The membership year staff are collecting.
+ * April 1 opens the June 1 renewal two months later. From April 1 through
+ * the following March 31, that June's year is the one members owe.
+ * April 1, 2027 → 2027 (renewal June 1, 2027). March 31, 2027 → 2026.
+ */
+export function duesCollectionYear(now = new Date()): number {
+  const y = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const day = now.getUTCDate();
+  const onOrAfterApril1 = month > 3 || (month === 3 && day >= 1);
+  return onOrAfterApril1 ? y : y - 1;
+}
+
+/** True once June 1 of the year currently being collected has arrived. */
+export function duesYearJuneHasPassed(now = new Date()): boolean {
+  const june = Date.UTC(duesCollectionYear(now), 5, 1, 12, 0, 0);
+  return now.getTime() >= june;
+}

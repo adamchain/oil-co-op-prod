@@ -30,6 +30,18 @@ export function currentBillingYear(now = new Date()): number {
   return passed ? y : y - 1;
 }
 
+/**
+ * Year staff are collecting. April 1 opens the June 1 renewal two months later.
+ * April 1, 2027 through March 31, 2028 → 2027.
+ */
+export function duesCollectionYear(now = new Date()): number {
+  const y = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const day = now.getUTCDate();
+  const onOrAfterApril1 = month > 3 || (month === 3 && day >= 1);
+  return onOrAfterApril1 ? y : y - 1;
+}
+
 const PAID_MEMBERSHIP_STATUS = new Set(["succeeded", "waived", "paid", "mock"]);
 
 export function membershipPaidForYear(

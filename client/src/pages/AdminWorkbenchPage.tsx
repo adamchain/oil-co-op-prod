@@ -18,7 +18,7 @@ import { memberRecordMatchesQuery } from "../utils/memberSearch";
 import { formatPhoneValue } from "../utils/phone";
 import { hydrateLegacyProfile } from "../utils/legacyProfile";
 import { oilCompanyNameForCode } from "../utils/oilCompanyCodes";
-import { MEMBERSHIP_PLAN_META, currentBillingYear, formatUsdFromCents, membershipPaidForYear, resolveMembershipPlan } from "../utils/membershipFees";
+import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, membershipPaidForYear, resolveMembershipPlan } from "../utils/membershipFees";
 import PaymentFindModal from "../components/PaymentFindModal";
 import { type InvoiceMember } from "../utils/invoice";
 import { downloadMembershipInvoicePdf } from "../utils/invoicePdf";
@@ -78,6 +78,7 @@ type Member = {
   authnetPaymentProfileId?: string;
   authnetCardExpiry?: string;
   nextAnnualBillingDate?: string;
+  referralWaiveCredits?: number;
   membershipPlan?: string;
   renewalOnHold?: boolean;
   renewalHoldReason?: string;
@@ -459,6 +460,44 @@ const WORKSHEET_COLUMNS: WorksheetColumn[] = [
   { key: "notes", label: "Notes", group: "Misc", get: (m) => m.notes || "" },
 ];
 
+const BULK_AUDIENCE_KEY = "workbenchBulkAudience";
+
+type BulkAudienceMeta = {
+  label: string;
+  withEmail: number;
+  ensurePaymentLink?: boolean;
+  templateKey?: string;
+};
+
+function loadBulkAudience(): { ids: string[] | null; meta: BulkAudienceMeta | null } {
+  try {
+    const raw = sessionStorage.getItem(BULK_AUDIENCE_KEY);
+    if (!raw) return { ids: null, meta: null };
+    const parsed = JSON.parse(raw) as {
+      label?: unknown;
+      ids?: unknown;
+      withEmail?: unknown;
+      ensurePaymentLink?: unknown;
+      templateKey?: unknown;
+    };
+    const ids = Array.isArray(parsed.ids)
+      ? parsed.ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : [];
+    if (!ids.length) return { ids: null, meta: null };
+    return {
+      ids,
+      meta: {
+        label: typeof parsed.label === "string" && parsed.label.trim() ? parsed.label : "Selected list",
+        withEmail: typeof parsed.withEmail === "number" ? parsed.withEmail : 0,
+        ensurePaymentLink: parsed.ensurePaymentLink === true,
+        templateKey: typeof parsed.templateKey === "string" ? parsed.templateKey : undefined,
+      },
+    };
+  } catch {
+    return { ids: null, meta: null };
+  }
+}
+
 const WORKSHEET_COLUMN_KEYS = WORKSHEET_COLUMNS.map((c) => c.key);
 const WORKSHEET_COLS_STORAGE_KEY = "workbench.worksheetColumns";
 
@@ -479,12 +518,15 @@ function loadWorksheetVisibleColumns(): string[] {
 export default function AdminWorkbenchPage() {
   const { token } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [storedAudience] = useState(loadBulkAudience);
   const memberParam = searchParams.get("member") ?? "";
   const missingMemberFetchAttempt = useRef<string | null>(null);
   // Set when filters are cleared programmatically to reveal a `?member=` record;
   // suppresses the one index-reset that would otherwise clobber the selection.
   const suppressIndexResetRef = useRef(false);
-  const [activeTab, setActiveTab] = useState<TabName>("Data Entry");
+  const [activeTab, setActiveTab] = useState<TabName>(
+    searchParams.get("tab") === "MAILINGS" || storedAudience.ids ? "MAILINGS" : "Data Entry"
+  );
   const [members, setMembers] = useState<Member[]>([]);
 
   function applyRenewalSummary(memberId: string, summary?: RenewalSummary) {
@@ -573,7 +615,9 @@ export default function AdminWorkbenchPage() {
   const [newNote, setNewNote] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [backupHistory, setBackupHistory] = useState<BackupHistoryEntry[]>([]);
-  const [mailTemplateKey, setMailTemplateKey] = useState<string>("oilCompanyAssigned");
+  const [mailTemplateKey, setMailTemplateKey] = useState<string>(
+    storedAudience.meta?.templateKey || "oilCompanyAssigned"
+  );
   const [mailSubject, setMailSubject] = useState<string>("");
   const [mailHtml, setMailHtml] = useState<string>("");
   const [mailText, setMailText] = useState<string>("");
@@ -589,8 +633,9 @@ export default function AdminWorkbenchPage() {
   const [mailSending, setMailSending] = useState(false);
   const [bulkSending, setBulkSending] = useState(false);
   const [paymentFindOpen, setPaymentFindOpen] = useState(false);
-  // When set (from a Payment Find), bulk email targets these members instead of the current filter.
-  const [bulkAudienceIds, setBulkAudienceIds] = useState<string[] | null>(null);
+  // When set (from a renewal list or Payment Find), bulk email targets these members instead of the current filter.
+  const [bulkAudienceIds, setBulkAudienceIds] = useState<string[] | null>(storedAudience.ids);
+  const [bulkAudienceMeta, setBulkAudienceMeta] = useState<BulkAudienceMeta | null>(storedAudience.meta);
   const [deliveryHistoryOpen, setDeliveryHistoryOpen] = useState(false);
   const [lazyDeliveryRows, setLazyDeliveryRows] = useState<DeliveryHistoryRow[] | null>(null);
   const [propertyGroup, setPropertyGroup] = useState<PropertyGroupItem[]>([]);
@@ -1365,6 +1410,10 @@ export default function AdminWorkbenchPage() {
                   ...m,
                   notes: r.member!.notes ?? m.notes,
                   notesHistory: r.member!.notesHistory ?? m.notesHistory,
+                  referralWaiveCredits: r.member!.referralWaiveCredits ?? m.referralWaiveCredits,
+                  nextAnnualBillingDate: r.member!.nextAnnualBillingDate ?? m.nextAnnualBillingDate,
+                  lifetimeAnnualFeeWaived: r.member!.lifetimeAnnualFeeWaived ?? m.lifetimeAnnualFeeWaived,
+                  primaryMemberId: r.member!.primaryMemberId ?? m.primaryMemberId,
                 }
               : m
           )
@@ -1417,6 +1466,13 @@ export default function AdminWorkbenchPage() {
     setMailHtml(tpl.html);
     setMailText(tpl.text);
   }, [mailTemplateKey, emailTemplates]);
+
+  useEffect(() => {
+    if (!storedAudience.ids?.length || !storedAudience.meta) return;
+    setActionMessage(
+      `Loaded ${storedAudience.ids.length.toLocaleString()} members from ${storedAudience.meta.label}. Pick a template, edit the message if you need to, then send.`
+    );
+  }, [storedAudience]);
 
   useEffect(() => {
     setMailToEmail(isBlankContactEmail(current?.email) ? "" : current?.email || "");
@@ -1905,12 +1961,21 @@ export default function AdminWorkbenchPage() {
     const propane = String(form.legacyProfile.propaneStatus || "").toUpperCase();
     return oil === "ACTIVE" || propane === "ACTIVE";
   })();
+  const duesYear = duesCollectionYear();
+  const nextRenewalYear = current?.nextAnnualBillingDate
+    ? new Date(current.nextAnnualBillingDate).getUTCFullYear()
+    : 0;
+  const notDueUntilLaterYear = Number.isFinite(nextRenewalYear) && nextRenewalYear > duesYear;
+  const hasReferralWaiver = (current?.referralWaiveCredits || 0) > 0;
   const notPaidCurrentYear = Boolean(
     current &&
       billingReadyId === current._id &&
+      current.status === "active" &&
       !isLifetime &&
       activeServiceMember &&
-      !membershipPaidForYear(billing, currentBillingYear())
+      !hasReferralWaiver &&
+      !notDueUntilLaterYear &&
+      !membershipPaidForYear(billing, duesYear)
   );
   useEffect(() => {
     if (!current || billingReadyId !== current._id) return;
@@ -2459,10 +2524,20 @@ export default function AdminWorkbenchPage() {
     }
   };
 
-  // Bulk email targets the Find results when one is loaded, otherwise the current filter.
+  // Bulk email targets a renewal list or Find results when one is loaded, otherwise the current filter.
   const bulkRecipients = bulkAudienceIds
     ? members.filter((m) => bulkAudienceIds.includes(m._id))
     : filteredMembers;
+  const bulkSendIds = bulkAudienceIds ?? bulkRecipients.map((m) => m._id);
+  const bulkWithEmailCount = bulkAudienceMeta
+    ? bulkAudienceMeta.withEmail
+    : bulkRecipients.filter((m) => !isBlankContactEmail(m.email)).length;
+
+  function clearBulkAudience() {
+    sessionStorage.removeItem(BULK_AUDIENCE_KEY);
+    setBulkAudienceIds(null);
+    setBulkAudienceMeta(null);
+  }
 
   // Map member records to the fields a printed membership invoice needs.
   const toInvoiceMembers = (list: Member[]): InvoiceMember[] =>
@@ -2505,38 +2580,45 @@ export default function AdminWorkbenchPage() {
   // fills in each member's merge fields.
   const sendBulkEmail = async () => {
     if (!token) return;
-    const recipients = bulkRecipients;
-    const withEmail = recipients.filter((m) => !isBlankContactEmail(m.email));
-    if (recipients.length === 0) {
-      setActionMessage("No members in the current filter to email.");
+    const sendIds = bulkSendIds;
+    if (sendIds.length === 0) {
+      setActionMessage("No members in the current list to email.");
       return;
     }
     if (!mailSubject.trim() || !mailText.trim()) {
       setActionMessage("Add a subject and a message before sending a bulk email.");
       return;
     }
-    if (withEmail.length === 0) {
+    if (bulkWithEmailCount === 0 && !bulkAudienceIds) {
       setActionMessage("None of the filtered members have an email address on file.");
       return;
     }
+    const listLabel = bulkAudienceMeta?.label || "the current filter";
     const confirmed = window.confirm(
-      `Send this email to ${withEmail.length} member${withEmail.length === 1 ? "" : "s"} in the current filter?\n\n` +
-        `Merge fields like {firstName} are filled in for each member. This cannot be undone.`
+      `Send this email to ${sendIds.length.toLocaleString()} member${sendIds.length === 1 ? "" : "s"} in ${listLabel}?\n\n` +
+        `Fields like {firstName} and {paymentUrl} are filled in for each member. Members with no email are skipped. This cannot be undone.`
     );
     if (!confirmed) return;
     try {
       setBulkSending(true);
-      const r = await api<{ sent: number; skipped: number; requested: number }>(`/api/admin/members/bulk-email`, {
-        method: "POST",
-        token,
-        body: JSON.stringify({
-          memberIds: recipients.map((m) => m._id),
-          subject: mailSubject.trim(),
-          body: mailText,
-          html: mailHtml || undefined,
-        }),
-      });
-      setActionMessage(`Bulk email complete: ${r.sent} sent, ${r.skipped} skipped (no email or opted out).`);
+      let sent = 0;
+      let skipped = 0;
+      for (let i = 0; i < sendIds.length; i += 200) {
+        const r = await api<{ sent: number; skipped: number; requested: number }>(`/api/admin/members/bulk-email`, {
+          method: "POST",
+          token,
+          body: JSON.stringify({
+            memberIds: sendIds.slice(i, i + 200),
+            subject: mailSubject.trim(),
+            body: mailText,
+            html: mailHtml || undefined,
+            ensurePaymentLink: Boolean(bulkAudienceMeta?.ensurePaymentLink),
+          }),
+        });
+        sent += r.sent;
+        skipped += r.skipped;
+      }
+      setActionMessage(`Bulk email complete: ${sent} sent, ${skipped} skipped (no email or opted out).`);
     } catch (e) {
       setActionMessage(e instanceof Error ? e.message : "Bulk send failed.");
     } finally {
@@ -2582,7 +2664,7 @@ export default function AdminWorkbenchPage() {
                   ).toLocaleString()}`}
           </span>
           {notPaidCurrentYear && (
-            <span className="admin-pill hold" title="This year's membership has not been paid. A payment or a waiver clears it.">
+            <span className="admin-pill hold" title={`Owes the ${duesYear} membership. The flag turns on April 1. A payment or a waiver for that year clears it.`}>
               Not paid current year
             </span>
           )}
@@ -2728,7 +2810,7 @@ export default function AdminWorkbenchPage() {
                     </label>
                     <label
                       style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.7rem", fontWeight: 700, whiteSpace: "nowrap", color: notPaidCurrentYear ? "#b45309" : undefined }}
-                      title="Checked automatically when this year's membership has not been paid. A payment or a waiver clears it."
+                      title={`Checked from April 1 when the ${duesYear} membership has not been paid. A payment or a waiver for that year clears it. Lifetime members, extra properties, and referral waivers stay off.`}
                     >
                       <input type="radio" checked={notPaidCurrentYear} readOnly disabled />
                       Not paid current year
@@ -3631,18 +3713,19 @@ export default function AdminWorkbenchPage() {
                 <p className="admin-readonly-hint" style={{ margin: "0 0 0.6rem" }}>
                   Sends the <strong>subject and message above</strong> to{" "}
                   {bulkAudienceIds ? (
-                    <strong>the {bulkRecipients.length} members from your Payment Find</strong>
+                    <strong>
+                      the {bulkSendIds.length.toLocaleString()} members in {bulkAudienceMeta?.label || "the selected list"}
+                    </strong>
                   ) : (
                     <strong>every member currently in your filter/search</strong>
-                  )}{" "}
-                  — use this for a renewal blast to everyone who hasn't paid. Write it generically (e.g. start with
-                  &quot;Dear Member&quot;); no per-member details are merged. Members with no email or who opted out are
-                  skipped automatically.
+                  )}
+                  . Edit the message first if this list needs different wording. {"{firstName}"} and {"{paymentUrl}"} are
+                  filled in for each member. Members with no email or who opted out are skipped.
                 </p>
                 {bulkAudienceIds && (
                   <p className="admin-meta" style={{ margin: "0 0 0.5rem" }}>
-                    Audience: <strong>Payment Find results</strong> ·{" "}
-                    <button type="button" className="admin-link-btn" onClick={() => setBulkAudienceIds(null)}>
+                    Audience: <strong>{bulkAudienceMeta?.label || "Selected list"}</strong> ·{" "}
+                    <button type="button" className="admin-link-btn" onClick={clearBulkAudience}>
                       use current filter instead
                     </button>
                   </p>
@@ -3652,16 +3735,14 @@ export default function AdminWorkbenchPage() {
                     type="button"
                     className="admin-btn admin-btn-primary"
                     style={{ minWidth: "220px" }}
-                    disabled={bulkSending || bulkRecipients.length === 0 || !mailSubject.trim() || !mailText.trim()}
+                    disabled={bulkSending || bulkSendIds.length === 0 || !mailSubject.trim() || !mailText.trim()}
                     onClick={() => void sendBulkEmail()}
                   >
-                    {bulkSending
-                      ? "Sending…"
-                      : `Email all ${bulkRecipients.filter((m) => String(m.email || "").trim()).length} members`}
+                    {bulkSending ? "Sending…" : `Email all ${bulkWithEmailCount.toLocaleString()} members`}
                   </button>
                   <span className="admin-meta">
-                    {bulkRecipients.length} in {bulkAudienceIds ? "find results" : "filter"} ·{" "}
-                    {bulkRecipients.filter((m) => String(m.email || "").trim()).length} with email
+                    {bulkSendIds.length.toLocaleString()} in {bulkAudienceIds ? (bulkAudienceMeta?.label || "selected list") : "filter"} ·{" "}
+                    {bulkWithEmailCount.toLocaleString()} with email
                   </span>
                 </div>
               </div>
@@ -4489,7 +4570,14 @@ export default function AdminWorkbenchPage() {
           setPaymentFindOpen(false);
         }}
         onEmailResults={(ids) => {
+          const rows = members.filter((m) => ids.includes(m._id));
+          const meta: BulkAudienceMeta = {
+            label: "Payment Find results",
+            withEmail: rows.filter((m) => !isBlankContactEmail(m.email)).length,
+          };
+          sessionStorage.setItem(BULK_AUDIENCE_KEY, JSON.stringify({ ...meta, ids }));
           setBulkAudienceIds(ids);
+          setBulkAudienceMeta(meta);
           setActiveTab("MAILINGS");
           setPaymentFindOpen(false);
           setActionMessage(`Loaded ${ids.length} found members as the mailing audience — compose your message and send.`);

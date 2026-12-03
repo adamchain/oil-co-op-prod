@@ -717,7 +717,7 @@ export default function PaymentHistoryView({
                   <input type="checkbox" checked={legacyBool("deliveryHistory")} onChange={(e) => setLegacy("deliveryHistory", e.target.checked)} />
                   Delivery History
                 </label>
-                <label title="Checked when this year's membership has not been paid. A payment or a waiver clears it.">
+                <label title="Checked from April 1 when this membership year has not been paid. A payment or a waiver for that year clears it.">
                   <input type="checkbox" checked={notPaidCurrentYear} readOnly disabled />
                   Not paid current year
                 </label>

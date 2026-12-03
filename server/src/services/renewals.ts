@@ -2,13 +2,13 @@ import mongoose from "mongoose";
 import { Member } from "../models/Member.js";
 import { BillingEvent } from "../models/BillingEvent.js";
 import { config, stripeEnabled, authorizeNetEnabled } from "../config.js";
-import { followingJuneFirst } from "../utils/juneBilling.js";
+import { duesCollectionYear, followingJuneFirst } from "../utils/juneBilling.js";
 import { annualFeeCentsFor } from "../utils/membershipFees.js";
 import { chargeAnnualForCustomer } from "./stripeBilling.js";
 import { chargeCustomerProfile } from "./authorizeNet.js";
 import { logActivity } from "./activity.js";
 import { sendPaymentFailedEmail, sendPaymentSuccessEmail } from "./mail.js";
-import { cardExpiredBy, isActiveServiceMember } from "./renewalLanes.js";
+import { cardExpiredBy, isActiveServiceMember, owesCurrentYearDues } from "./renewalLanes.js";
 
 /**
  * Annual renewal engine. The June 1 cron runs it for that day; staff can also
@@ -101,7 +101,6 @@ export function clearRenewalHold(m: MemberDocLike): boolean {
   m.renewalHoldSince = null;
   m.nextAnnualBillingDate = followingJuneFirst(new Date(m.nextAnnualBillingDate));
   resetReminders(m);
-  setNotPaidCurrentYear(m, false);
   return true;
 }
 
@@ -113,7 +112,8 @@ export function clearRenewalHold(m: MemberDocLike): boolean {
 export function recordMembershipSettlement(m: MemberDocLike, billingYear: number, amountCents: number) {
   m.lastAnnualChargeAt = new Date();
   m.lastAnnualChargeAmountCents = amountCents;
-  setNotPaidCurrentYear(m, false);
+  // A line for an older year does not clear the year that opened on April 1.
+  if (billingYear >= duesCollectionYear()) setNotPaidCurrentYear(m, false);
   if (clearRenewalHold(m)) return;
   const nextYear = m.nextAnnualBillingDate ? new Date(m.nextAnnualBillingDate).getUTCFullYear() : 0;
   if (nextYear <= billingYear) {
@@ -122,7 +122,7 @@ export function recordMembershipSettlement(m: MemberDocLike, billingYear: number
   }
 }
 
-/** Approach-style flag. True once the renewal date has passed without a membership payment. */
+/** Approach-style flag. True while the member owes the membership year that opened April 1. */
 export function setNotPaidCurrentYear(m: MemberDocLike, owed: boolean): boolean {
   const lp = {
     ...((typeof m.legacyProfile === "object" && m.legacyProfile ? m.legacyProfile : {}) as Record<string, unknown>),
@@ -132,6 +132,43 @@ export function setNotPaidCurrentYear(m: MemberDocLike, owed: boolean): boolean 
   m.legacyProfile = lp;
   m.markModified("legacyProfile");
   return true;
+}
+
+/**
+ * Align the stored not-paid flag with who owes the April–March dues year.
+ * The daily job runs this so April 1 tags the book, and later days pick up
+ * new active members or clear anyone who was paid or waived outside a charge.
+ */
+export async function syncNotPaidCurrentYearFlags(now = new Date()): Promise<{
+  scanned: number;
+  marked: number;
+  cleared: number;
+  year: number;
+}> {
+  const paidGroups = await BillingEvent.aggregate<{ _id: mongoose.Types.ObjectId; years: number[] }>([
+    {
+      $match: {
+        status: { $in: ["succeeded", "waived", "paid", "mock"] },
+        kind: { $in: ["annual", "manual_adjustment"] },
+      },
+    },
+    { $group: { _id: "$memberId", years: { $addToSet: "$billingYear" } } },
+  ]);
+  const paidYearsByMember = new Map(paidGroups.map((row) => [String(row._id), row.years || []]));
+
+  let scanned = 0;
+  let marked = 0;
+  let cleared = 0;
+  const cursor = Member.find({ role: "member" }).cursor();
+  for await (const m of cursor) {
+    scanned++;
+    const owed = owesCurrentYearDues(m, paidYearsByMember.get(String(m._id)), now);
+    if (!setNotPaidCurrentYear(m, owed)) continue;
+    await m.save();
+    if (owed) marked++;
+    else cleared++;
+  }
+  return { scanned, marked, cleared, year: duesCollectionYear(now) };
 }
 
 export async function runAnnualRenewal(opts: { date: Date; dryRun?: boolean }): Promise<RenewalReport> {

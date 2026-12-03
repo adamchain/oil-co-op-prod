@@ -26,7 +26,7 @@ export default function PayMembershipPage() {
   const [number, setNumber] = useState("");
   const [expiry, setExpiry] = useState("");
   const [cvv, setCvv] = useState("");
-  const [saveCard, setSaveCard] = useState(false);
+  const [saveCard, setSaveCard] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -100,16 +100,16 @@ export default function PayMembershipPage() {
               <input value={cvv} onChange={(e) => setCvv(e.target.value.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" autoComplete="off" style={{ display: "block", width: "100%", marginTop: 4, padding: "0.45rem" }} />
             </label>
           </div>
-          <label style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
-            <input type="checkbox" checked={saveCard} onChange={(e) => setSaveCard(e.target.checked)} />
-            Save this card and turn on auto-renew
+          <label style={{ display: "flex", gap: "0.45rem", alignItems: "flex-start" }}>
+            <input type="checkbox" checked={saveCard} onChange={(e) => setSaveCard(e.target.checked)} style={{ marginTop: 3 }} />
+            <span>Save this card and turn on auto-renew (charged each June 1)</span>
           </label>
           {error && <p style={{ color: "#b91c1c", margin: 0 }}>{error}</p>}
           <button type="submit" disabled={busy} style={{ background: "#14703B", color: "#fff", border: 0, borderRadius: 6, padding: "0.6rem 1rem", fontWeight: 700 }}>
             {busy ? "Processing…" : `Pay ${amount}`}
           </button>
           <p style={{ margin: 0, fontSize: "0.85rem", color: "#57534e" }}>
-            Leave the box unchecked to make this a one-time payment. The card is not saved.
+            Auto-renew is selected. Uncheck the box to make a one-time payment. That card is not saved.
           </p>
         </form>
       )}

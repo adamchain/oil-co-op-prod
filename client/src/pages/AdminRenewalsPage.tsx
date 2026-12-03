@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../authContext";
 
@@ -67,17 +67,17 @@ const OUTCOME_LABELS: Record<RenewalOutcome, string> = {
   hold_card_declined: "Payment failed — card declined",
 };
 
-type EmailLane = "processed" | "failed" | "manual" | "notPaid";
+type EmailLane = "processed" | "failed" | "manual" | "notPaid" | "auto";
 
-const LANE_EMAIL_NOTE: Record<EmailLane, string> = {
-  processed: "Thank you for your payment. Your membership payment was successful.",
-  failed:
-    "Your account is set up to auto-renew, but the payment method on file did not go through. Update it in the member portal.",
-  manual:
-    "You do not have a payment method saved for auto-renew. The email includes a portal link to save a card and a one-time payment link.",
-  notPaid:
-    "You do not have a payment method saved for auto-renew. The email includes a portal link to save a card and a one-time payment link.",
+const LANE_MAIL: Record<EmailLane, { label: string; templateKey: string; ensurePaymentLink: boolean }> = {
+  processed: { label: "Successfully processed", templateKey: "paymentSuccess", ensurePaymentLink: false },
+  failed: { label: "Payment failed", templateKey: "paymentFailed", ensurePaymentLink: true },
+  manual: { label: "Manual renewal lane", templateKey: "manualRenewal", ensurePaymentLink: true },
+  notPaid: { label: "Not paid current year", templateKey: "manualRenewal", ensurePaymentLink: true },
+  auto: { label: "Auto-renew lane", templateKey: "renewalReminder", ensurePaymentLink: true },
 };
+
+const BULK_AUDIENCE_KEY = "workbenchBulkAudience";
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -95,6 +95,7 @@ type Dashboard = {
     onHoldCount: number;
     currentBillingYear: number;
     nextRenewalYear: number;
+    duesCollectionYear: number;
   };
   lanes: {
     autoRenewLane: MemberRow[];
@@ -117,6 +118,7 @@ type MockResult = {
 
 export default function AdminRenewalsPage() {
   const { token } = useAuth();
+  const navigate = useNavigate();
   const [data, setData] = useState<Dashboard | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -182,15 +184,16 @@ export default function AdminRenewalsPage() {
     .filter(matchesMember)
     .sort((a, b) => Number(Boolean(b.authnetPaymentProfileId)) - Number(Boolean(a.authnetPaymentProfileId)));
   const manualRows = data.lanes.manualRenewalLane.filter(matchesMember);
-  const year = data.summary.currentBillingYear;
   const nextYear = data.summary.nextRenewalYear;
+  const duesYear = data.summary.duesCollectionYear || nextYear;
 
   return (
     <>
       <p style={{ color: "var(--admin-muted)", fontSize: "0.875rem", margin: "0 0 1rem" }}>
         Active members have active oil status or active propane status.
-        Lifetime members in that group are included and are not charged. Auto-renew is who has a card on file for June 1, {nextYear}.
-        Manual is everyone else. After June 1, {year}, a failed card is “payment failed” and an unpaid manual member is “not paid current year.”
+        Lifetime members, additional properties, and referral waivers are not charged.
+        On April 1 the not-paid flag turns on for the June 1, {duesYear} renewal. A membership payment for {duesYear} — auto-renew, a one-time card, or a check entered as a payment line — clears it.
+        Auto-renew is who has a card on file for June 1, {nextYear}. Manual is everyone else.
       </p>
       {data.mockRenewalEnabled && (
         <p style={{ color: "var(--admin-muted)", fontSize: "0.875rem", margin: "0 0 1rem" }}>
@@ -275,7 +278,7 @@ export default function AdminRenewalsPage() {
         </div>
       </div>
 
-      <h2 style={{ fontSize: "1rem", margin: "0.25rem 0 0.6rem" }}>Since June 1, {year}</h2>
+      <h2 style={{ fontSize: "1rem", margin: "0.25rem 0 0.6rem" }}>Membership year {duesYear}</h2>
       <div className="admin-stats">
         <div className="admin-stat tone-green">
           <strong>{data.summary.successfullyProcessedCount}</strong>
@@ -347,9 +350,9 @@ export default function AdminRenewalsPage() {
         <div className="admin-card">
           <h2>Payment failed ({failed.length})</h2>
           <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-            Auto-renew members whose {year} membership did not go through. The renewal run emails them when the card fails. Use the button to send that note again.
+            Auto-renew members whose {duesYear} membership did not go through. Open Mailings with this list, edit the note if you need to, then send. The pay link defaults to saving a card for auto-renew.
           </p>
-          <EmailListButton token={token} lane="failed" ids={failed.map((m) => m._id)} onNotice={setNotice} onError={setError} />
+          <EmailListButton lane="failed" rows={failed} onOpen={(audience) => openRenewalMailing(navigate, audience)} />
           {!searching && failed.length > 40 && (
             <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
               Showing the first 40. Search to narrow the list.
@@ -367,9 +370,9 @@ export default function AdminRenewalsPage() {
         <div className="admin-card">
           <h2>Not paid current year ({onHold.length})</h2>
           <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-            Manual-lane members with no {year} payment. Their dashboard shows “Not paid current year” until a membership payment or waiver is recorded.
+            Active oil or propane members who owe {duesYear}. Lifetime members, extra properties, referral waivers, and anyone already paid or waived are not on this list. The flag turns on April 1 and clears when a {duesYear} payment is entered.
           </p>
-          <EmailListButton token={token} lane="notPaid" ids={onHold.map((m) => m._id)} onNotice={setNotice} onError={setError} />
+          <EmailListButton lane="notPaid" rows={onHold} onOpen={(audience) => openRenewalMailing(navigate, audience)} />
           {!searching && onHold.length > 40 && (
             <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
               Showing the first 40. Search to narrow the list.
@@ -386,8 +389,9 @@ export default function AdminRenewalsPage() {
         <div className="admin-card">
           <h2>Auto-Renew Lane{searching ? ` (${autoRows.length})` : ""}</h2>
           <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-            Card on file for the June 1, {nextYear} renewal. Amount is $35 standard, $25 senior, or $20 low volume. A successful charge emails a thank-you. A declined or expired card emails that the payment method failed.
+            Card on file for the June 1, {nextYear} renewal. Amount is $35 standard, $25 senior, or $20 low volume. A successful charge clears “not paid current year.” A declined or expired card leaves it on and can be emailed from Payment failed.
           </p>
+          <EmailListButton lane="auto" rows={autoRows} onOpen={(audience) => openRenewalMailing(navigate, audience)} />
           {searching && autoRows.length > 80 && (
             <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
               Showing the first 80 matches. Narrow the search to see the rest.
@@ -409,9 +413,9 @@ export default function AdminRenewalsPage() {
         <div className="admin-card">
           <h2>Manual Renewal Lane{searching ? ` (${manualRows.length})` : ""}</h2>
           <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-            No card on file. They are not charged on June 1; after that date, anyone still unpaid is not paid for the current year.
+            No card on file for June 1, {nextYear}. They are not charged automatically. Anyone who still owes {duesYear} is also on Not paid current year.
           </p>
-          <EmailListButton token={token} lane="manual" ids={manualRows.map((m) => m._id)} onNotice={setNotice} onError={setError} />
+          <EmailListButton lane="manual" rows={manualRows} onOpen={(audience) => openRenewalMailing(navigate, audience)} />
           {searching && manualRows.length > 80 && (
             <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
               Showing the first 80 matches. Narrow the search to see the rest.
@@ -428,9 +432,9 @@ export default function AdminRenewalsPage() {
         <div className="admin-card">
           <h2>Successfully processed ({paid.length})</h2>
           <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0 0 0.5rem" }}>
-            Membership paid for {year}. Auto-renew charges send the thank-you email at the time of the payment. Use the button to send it to this list.
+            Membership paid or waived for {duesYear}. Auto-renew charges send the thank-you at the time of the payment. Open Mailings to send it again, and edit it first if you need to.
           </p>
-          <EmailListButton token={token} lane="processed" ids={paid.map((m) => m._id)} onNotice={setNotice} onError={setError} />
+          <EmailListButton lane="processed" rows={paid} onOpen={(audience) => openRenewalMailing(navigate, audience)} />
           {!searching && paid.length > 40 && (
             <p style={{ color: "var(--admin-muted)", fontSize: "0.85rem", margin: "0.5rem 0" }}>
               Showing the first 40. Search to narrow the list.
@@ -448,50 +452,44 @@ export default function AdminRenewalsPage() {
   );
 }
 
+function openRenewalMailing(
+  navigate: (to: string) => void,
+  audience: { lane: EmailLane; ids: string[]; withEmail: number }
+) {
+  const lane = LANE_MAIL[audience.lane];
+  sessionStorage.setItem(
+    BULK_AUDIENCE_KEY,
+    JSON.stringify({
+      label: lane.label,
+      ids: audience.ids,
+      withEmail: audience.withEmail,
+      ensurePaymentLink: lane.ensurePaymentLink,
+      templateKey: lane.templateKey,
+    })
+  );
+  navigate("/admin/workbench?tab=MAILINGS");
+}
+
 function EmailListButton({
-  token,
   lane,
-  ids,
-  onNotice,
-  onError,
+  rows,
+  onOpen,
 }: {
-  token: string | null;
   lane: EmailLane;
-  ids: string[];
-  onNotice: (message: string) => void;
-  onError: (message: string) => void;
+  rows: MemberRow[];
+  onOpen: (audience: { lane: EmailLane; ids: string[]; withEmail: number }) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  async function send() {
-    if (!token || !ids.length) return;
-    const ok = window.confirm(
-      `Email ${ids.length} member${ids.length === 1 ? "" : "s"}?\n\n${LANE_EMAIL_NOTE[lane]}\n\nMembers without an email address are skipped.`
-    );
-    if (!ok) return;
-    setBusy(true);
-    onError("");
-    try {
-      let sent = 0;
-      let skipped = 0;
-      for (let i = 0; i < ids.length; i += 100) {
-        const r = await api<{ sent: number; skipped: number }>("/api/admin/renewals/email-lane", {
-          method: "POST",
-          token,
-          body: JSON.stringify({ lane, memberIds: ids.slice(i, i + 100) }),
-        });
-        sent += r.sent;
-        skipped += r.skipped;
-      }
-      onNotice(`Email complete: ${sent} sent, ${skipped} skipped.`);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Could not send the list.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const ids = rows.map((m) => m._id);
+  const withEmail = rows.filter((m) => String(m.email || "").includes("@")).length;
   return (
-    <button type="button" className="admin-btn" style={{ marginBottom: "0.6rem" }} disabled={busy || !ids.length} onClick={() => void send()}>
-      {busy ? "Sending…" : "Email this list"}
+    <button
+      type="button"
+      className="admin-btn"
+      style={{ marginBottom: "0.6rem" }}
+      disabled={!ids.length}
+      onClick={() => onOpen({ lane, ids, withEmail })}
+    >
+      Email this list
     </button>
   );
 }

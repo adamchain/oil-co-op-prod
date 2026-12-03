@@ -6,6 +6,7 @@ import { PaymentToken } from "../models/PaymentToken.js";
 import { EmailTemplate } from "../models/EmailTemplate.js";
 import { annualFeeCentsFor } from "../utils/membershipFees.js";
 import { renewalCycle } from "./renewalLanes.js";
+import { duesCollectionYear } from "../utils/juneBilling.js";
 import { isBlankContactEmail } from "../utils/memberListFilters.js";
 import { sendMemberEmail } from "./mail.js";
 import { applyTemplateVariables, getTemplateDefinitions } from "./emailTemplateStore.js";
@@ -24,8 +25,8 @@ function siteOrigin(): string {
   return (process.env.SITE_URL || config.clientOrigin || "https://oilco-op.com").replace(/\/$/, "");
 }
 
-/** One-time pay link for the membership year they are next due. Reuses an open link when one exists. */
-async function ensureAnnualPaymentUrl(
+/** Pay link for a membership year. Reuses an open link for that year when one exists. */
+export async function ensureAnnualPaymentUrl(
   member: {
     _id: mongoose.Types.ObjectId;
     membershipPlan?: string | null;
@@ -88,13 +89,14 @@ export async function sendRenewalLaneEmails(input: {
       skipped++;
       continue;
     }
-    if (input.lane === "manual" || input.lane === "notPaid") {
+    if (input.lane === "manual" || input.lane === "notPaid" || input.lane === "failed") {
       const cycle = renewalCycle();
       const dueYear = member.nextAnnualBillingDate
         ? new Date(member.nextAnnualBillingDate).getUTCFullYear()
         : cycle.nextRenewalYear;
-      // Not-paid links cover the year they already owe. Manual-lane links cover the upcoming renewal.
-      const billingYear = input.lane === "notPaid" ? cycle.currentBillingYear : dueYear;
+      // Not-paid and failed links cover the year that opened April 1.
+      // Manual-lane links cover the upcoming renewal date on the account.
+      const billingYear = input.lane === "manual" ? dueYear : duesCollectionYear();
       await ensureAnnualPaymentUrl(member, billingYear);
     }
     const data = await loadMemberEmailMergeData(member._id);

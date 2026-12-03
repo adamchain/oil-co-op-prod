@@ -1,4 +1,5 @@
 import { annualFeeCentsFor } from "../utils/membershipFees.js";
+import { duesCollectionYear, duesYearJuneHasPassed } from "../utils/juneBilling.js";
 
 /**
  * Who belongs on the renewal lists.
@@ -11,8 +12,9 @@ import { annualFeeCentsFor } from "../utils/membershipFees.js";
  * auto-renew on, card not expired, not paying by check). Everyone else in the
  * active book is the manual lane.
  *
- * After June 1, auto-renew splits into paid vs payment failed, and the manual
- * lane that has not paid is on hold.
+ * April 1 opens "not paid current year" for the June 1 renewal two months
+ * later. A paid or waived line for that year clears it. After that June 1,
+ * auto-renew members who still have not paid are payment-failed.
  */
 
 export type RenewalCycle = {
@@ -153,6 +155,40 @@ function oilStatus(lp: Record<string, unknown>): string {
   return text(lp.workbenchMemberStatus).toUpperCase();
 }
 
+/**
+ * Active oil or propane members owe the membership year that opened April 1,
+ * unless they are lifetime, an additional property, holding a referral waiver,
+ * not due until a later June, or already paid or waived for that year.
+ */
+export function owesCurrentYearDues(
+  m: LaneMember & {
+    status?: string;
+    nextAnnualBillingDate?: Date | string | null;
+    referralWaiveCredits?: number | null;
+  },
+  extraPaidYears?: Iterable<number>,
+  now = new Date()
+): boolean {
+  if (m.status && m.status !== "active") return false;
+  if (!isActiveServiceMember(m)) return false;
+  const lp = (m.legacyProfile || {}) as Record<string, unknown>;
+  if (isLifetime(m, lp)) return false;
+  if ((m.referralWaiveCredits || 0) > 0) return false;
+  const year = duesCollectionYear(now);
+  const payYears = paymentYears(lp, false);
+  if (extraPaidYears) {
+    for (const paidYear of extraPaidYears) {
+      if (typeof paidYear === "number" && paidYear >= 1990 && paidYear <= 2100) payYears.add(paidYear);
+    }
+  }
+  if (payYears.has(year)) return false;
+  if (m.nextAnnualBillingDate) {
+    const nextYear = new Date(m.nextAnnualBillingDate).getUTCFullYear();
+    if (Number.isFinite(nextYear) && nextYear > year) return false;
+  }
+  return true;
+}
+
 export function isActiveServiceMember(m: LaneMember): boolean {
   if (m.role && m.role !== "member") return false;
   const lp = (m.legacyProfile || {}) as Record<string, unknown>;
@@ -194,7 +230,10 @@ export function classifyRenewalMember(
   // but have no saved token (the migration backlog) fall to the manual lane.
   const willCharge = willAutoCharge(m, juneFirstOf(cycle.nextRenewalYear));
   const wasAuto = !optedOut && (hasVaultedCard(m) || cardYears.has(cycle.priorBillingYear));
-  const paidCurrent = payYears.has(cycle.currentBillingYear);
+  // April 1 switches "paid this year" to the upcoming June. Before that, it is
+  // still the June that already passed.
+  const paidCurrent = payYears.has(duesCollectionYear());
+  const failedThisSeason = duesYearJuneHasPassed() && !paidCurrent && wasAuto;
 
   return {
     activeService: true,
@@ -202,7 +241,7 @@ export function classifyRenewalMember(
     autoRenew: willCharge,
     manual: !willCharge,
     paidCurrent,
-    paymentFailed: !paidCurrent && wasAuto,
+    paymentFailed: failedThisSeason,
     onHold: !paidCurrent && !wasAuto,
   };
 }
