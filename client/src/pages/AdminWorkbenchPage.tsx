@@ -18,7 +18,7 @@ import { memberRecordMatchesQuery } from "../utils/memberSearch";
 import { formatPhoneValue } from "../utils/phone";
 import { hydrateLegacyProfile } from "../utils/legacyProfile";
 import { oilCompanyNameForCode } from "../utils/oilCompanyCodes";
-import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, membershipPaidForYear, resolveMembershipPlan } from "../utils/membershipFees";
+import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, resolveMembershipPlan } from "../utils/membershipFees";
 import PaymentFindModal from "../components/PaymentFindModal";
 import { type InvoiceMember } from "../utils/invoice";
 import { downloadMembershipInvoicePdf } from "../utils/invoicePdf";
@@ -542,7 +542,11 @@ export default function AdminWorkbenchPage() {
               legacyProfile:
                 summary.notPaidCurrentYr === undefined
                   ? m.legacyProfile
-                  : { ...(m.legacyProfile || {}), notPaidCurrentYr: summary.notPaidCurrentYr },
+                  : {
+                      ...(m.legacyProfile || {}),
+                      notPaidCurrentYr: summary.notPaidCurrentYr,
+                      notPaidCurrentYrManual: false,
+                    },
             }
           : m
       )
@@ -550,7 +554,14 @@ export default function AdminWorkbenchPage() {
     if (summary.notPaidCurrentYr === undefined) return;
     setForm((f) => {
       if (formAppliesToMemberIdRef.current !== memberId) return f;
-      const next = { ...f, legacyProfile: { ...f.legacyProfile, notPaidCurrentYr: summary.notPaidCurrentYr } };
+      const next = {
+        ...f,
+        legacyProfile: {
+          ...f.legacyProfile,
+          notPaidCurrentYr: summary.notPaidCurrentYr,
+          notPaidCurrentYrManual: false,
+        },
+      };
       baselineSerializedRef.current = serializeWorkbenchForm(next);
       formRef.current = next;
       return next;
@@ -590,7 +601,6 @@ export default function AdminWorkbenchPage() {
   const [referralCustomOpen, setReferralCustomOpen] = useState(false);
   const [propaneCompanies, setPropaneCompanies] = useState<PropaneCompany[]>([]);
   const [billing, setBilling] = useState<BillingEvent[]>([]);
-  const [billingReadyId, setBillingReadyId] = useState<string | null>(null);
   const [communications, setCommunications] = useState<Comm[]>([]);
   const [referral, setReferral] = useState<Referral | null>(null);
   const [referralsMade, setReferralsMade] = useState<ReferralMade[]>([]);
@@ -1326,7 +1336,6 @@ export default function AdminWorkbenchPage() {
     if (!token || !current) {
       setSameNameRecords([]);
       setBilling([]);
-      setBillingReadyId(null);
       setCommunications([]);
       setReferral(null);
       setEmailMergeData(null);
@@ -1389,13 +1398,11 @@ export default function AdminWorkbenchPage() {
       window.setTimeout(() => address1Ref.current?.focus(), 80);
     }
     const billingMemberId = current._id;
-    setBillingReadyId(null);
     api<{ member?: Member; billing: BillingEvent[]; communications: Comm[]; referral: Referral | null; referralsMade?: ReferralMade[]; merge?: Record<string, unknown> }>(
       `/api/admin/members/${billingMemberId}`,
       { token }
     ).then((r) => {
       setBilling(r.billing || []);
-      setBillingReadyId(billingMemberId);
       setCommunications(r.communications || []);
       setReferral(r.referral || null);
       setReferralsMade(r.referralsMade || []);
@@ -1956,40 +1963,14 @@ export default function AdminWorkbenchPage() {
 
   const isSenior = legacyBool("seniorMember");
   const isLifetime = legacyBool("waiveFeeLifetime") || Boolean(current?.lifetimeAnnualFeeWaived) || Boolean(current?.primaryMemberId);
-  const activeServiceMember = (() => {
-    const oil = String(form.legacyProfile.oilWorkbenchStatus || form.legacyProfile.workbenchMemberStatus || "").toUpperCase();
-    const propane = String(form.legacyProfile.propaneStatus || "").toUpperCase();
-    return oil === "ACTIVE" || propane === "ACTIVE";
-  })();
   const duesYear = duesCollectionYear();
-  const nextRenewalYear = current?.nextAnnualBillingDate
-    ? new Date(current.nextAnnualBillingDate).getUTCFullYear()
-    : 0;
-  const notDueUntilLaterYear = Number.isFinite(nextRenewalYear) && nextRenewalYear > duesYear;
-  const hasReferralWaiver = (current?.referralWaiveCredits || 0) > 0;
-  const notPaidCurrentYear = Boolean(
-    current &&
-      billingReadyId === current._id &&
-      current.status === "active" &&
-      !isLifetime &&
-      activeServiceMember &&
-      !hasReferralWaiver &&
-      !notDueUntilLaterYear &&
-      !membershipPaidForYear(billing, duesYear)
-  );
-  useEffect(() => {
-    if (!current || billingReadyId !== current._id) return;
-    if (Boolean(form.legacyProfile.notPaidCurrentYr) === notPaidCurrentYear) return;
-    setForm((f) => {
-      if (formAppliesToMemberIdRef.current !== current._id) return f;
-      const next = { ...f, legacyProfile: { ...f.legacyProfile, notPaidCurrentYr: notPaidCurrentYear } };
-      if (serializeWorkbenchForm(f) === baselineSerializedRef.current) {
-        baselineSerializedRef.current = serializeWorkbenchForm(next);
-        formRef.current = next;
-      }
-      return next;
-    });
-  }, [current?._id, billingReadyId, notPaidCurrentYear]);
+  const notPaidCurrentYear = legacyBool("notPaidCurrentYr");
+  const setNotPaidManually = (checked: boolean) => {
+    setForm((f) => ({
+      ...f,
+      legacyProfile: { ...f.legacyProfile, notPaidCurrentYr: checked, notPaidCurrentYrManual: true },
+    }));
+  };
   const isWaived = legacyBool("waiveFeeSenior") || String(legacyValue("registrationPaymentStatus")).toLowerCase() === "waived";
   const isLowVolume = legacyBool("lowVolume");
   const currentPropertyNumber = propertyGroup.findIndex((p) => p._id === current?._id) + 1;
@@ -2664,7 +2645,7 @@ export default function AdminWorkbenchPage() {
                   ).toLocaleString()}`}
           </span>
           {notPaidCurrentYear && (
-            <span className="admin-pill hold" title={`Owes the ${duesYear} membership. The flag turns on April 1. A payment or a waiver for that year clears it.`}>
+            <span className="admin-pill hold" title={`Marked not paid for ${duesYear}. A payment or a waiver for that year clears it.`}>
               Not paid current year
             </span>
           )}
@@ -2810,9 +2791,14 @@ export default function AdminWorkbenchPage() {
                     </label>
                     <label
                       style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.7rem", fontWeight: 700, whiteSpace: "nowrap", color: notPaidCurrentYear ? "#b45309" : undefined }}
-                      title={`Checked from April 1 when the ${duesYear} membership has not been paid. A payment or a waiver for that year clears it. Lifetime members, extra properties, and referral waivers stay off.`}
+                      title={`Click to mark this account not paid for ${duesYear}. A payment or a waiver for that year clears it. The nightly update will not undo a click.`}
                     >
-                      <input type="radio" checked={notPaidCurrentYear} readOnly disabled />
+                      <input
+                        type="checkbox"
+                        checked={notPaidCurrentYear}
+                        onChange={(e) => setNotPaidManually(e.target.checked)}
+                        style={membershipCheckboxStyle(notPaidCurrentYear)}
+                      />
                       Not paid current year
                     </label>
                   </div>
@@ -4513,7 +4499,10 @@ export default function AdminWorkbenchPage() {
             if (p.propaneStatus !== undefined) lp.propaneStatus = p.propaneStatus;
             if (p.deliveryHistory !== undefined) lp.deliveryHistory = p.deliveryHistory;
             if (p.delinquent !== undefined) lp.delinquent = p.delinquent;
-            if (p.notPaidCurrentYr !== undefined) lp.notPaidCurrentYr = p.notPaidCurrentYr;
+            if (p.notPaidCurrentYr !== undefined) {
+              lp.notPaidCurrentYr = p.notPaidCurrentYr;
+              lp.notPaidCurrentYrManual = true;
+            }
             if (p.nrdOil !== undefined) lp.nrdOil = p.nrdOil;
             if (p.nrdProp !== undefined) lp.nrdProp = p.nrdProp;
             next.legacyProfile = lp;

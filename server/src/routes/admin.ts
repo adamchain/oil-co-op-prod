@@ -908,7 +908,7 @@ async function syncNotPaidFlag(
     years.push(y);
   }
   const owed = owesCurrentYearDues(member, years);
-  if (setNotPaidCurrentYear(member, owed)) await member.save();
+  if (setNotPaidCurrentYear(member, owed, { respectManual: true })) await member.save();
 }
 
 // Admin correction: set / change / clear who referred this member.
@@ -2319,6 +2319,8 @@ router.get("/renewals/dashboard", async (_req, res) => {
         "legacyProfile.seniorFlag": 1,
         "legacyProfile.lowVolume": 1,
         "legacyProfile.standardMembership": 1,
+        "legacyProfile.notPaidCurrentYr": 1,
+        "legacyProfile.notPaidCurrentYrManual": 1,
         "legacyProfile.paymentsHistory.billingYear": 1,
         "legacyProfile.paymentsHistory.paymentMethod": 1,
       },
@@ -2365,7 +2367,11 @@ router.get("/renewals/dashboard", async (_req, res) => {
       paidCurrent: lane.paidCurrent,
       paymentFailed: lane.paymentFailed,
       classifiedOnHold: lane.onHold,
-      owesDues: owesCurrentYearDues(mm, paidYearsByMember.get(String(mm._id)), today),
+      owesDues: (() => {
+        const lp = (mm.legacyProfile || {}) as { notPaidCurrentYr?: boolean; notPaidCurrentYrManual?: boolean };
+        if (lp.notPaidCurrentYrManual === true) return Boolean(lp.notPaidCurrentYr);
+        return owesCurrentYearDues(mm, paidYearsByMember.get(String(mm._id)), today);
+      })(),
     };
   });
 

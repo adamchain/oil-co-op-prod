@@ -140,7 +140,7 @@ type PaymentHistoryViewProps = {
     authnetPaymentProfileId: string;
     authnetCardExpiry?: string;
   }) => void;
-  /** True when this year's membership is unpaid. The box is driven by payments, not by hand. */
+  /** Kept for callers that still pass the current flag. The checkbox reads the form. */
   notPaidCurrentYear?: boolean;
   onMembershipCharged?: (
     billing: BillingEvent[],
@@ -173,7 +173,6 @@ export default function PaymentHistoryView({
   onAddPayment,
   onDeletePayment,
   onVaultedCardChange,
-  notPaidCurrentYear = false,
   onMembershipCharged,
 }: PaymentHistoryViewProps) {
   const legacyValue = (key: string) => String(form.legacyProfile[key] ?? "");
@@ -717,8 +716,21 @@ export default function PaymentHistoryView({
                   <input type="checkbox" checked={legacyBool("deliveryHistory")} onChange={(e) => setLegacy("deliveryHistory", e.target.checked)} />
                   Delivery History
                 </label>
-                <label title="Checked from April 1 when this membership year has not been paid. A payment or a waiver for that year clears it.">
-                  <input type="checkbox" checked={notPaidCurrentYear} readOnly disabled />
+                <label title="Click to mark this account not paid for the current year. A payment or a waiver for that year clears it.">
+                  <input
+                    type="checkbox"
+                    checked={legacyBool("notPaidCurrentYr")}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        legacyProfile: {
+                          ...f.legacyProfile,
+                          notPaidCurrentYr: e.target.checked,
+                          notPaidCurrentYrManual: true,
+                        },
+                      }))
+                    }
+                  />
                   Not paid current year
                 </label>
               </div>

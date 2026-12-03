@@ -122,12 +122,23 @@ export function recordMembershipSettlement(m: MemberDocLike, billingYear: number
   }
 }
 
-/** Approach-style flag. True while the member owes the membership year that opened April 1. */
-export function setNotPaidCurrentYear(m: MemberDocLike, owed: boolean): boolean {
+/**
+ * Approach-style flag. Staff can set it by hand (`notPaidCurrentYrManual`).
+ * A sync leaves a hand-set flag alone. A payment or renewal result clears the
+ * hand-set lock and writes the new value.
+ */
+export function setNotPaidCurrentYear(
+  m: MemberDocLike,
+  owed: boolean,
+  opts?: { respectManual?: boolean }
+): boolean {
   const lp = {
     ...((typeof m.legacyProfile === "object" && m.legacyProfile ? m.legacyProfile : {}) as Record<string, unknown>),
   };
-  if (Boolean(lp.notPaidCurrentYr) === owed) return false;
+  const wasManual = lp.notPaidCurrentYrManual === true;
+  if (opts?.respectManual && wasManual) return false;
+  if (!opts?.respectManual) lp.notPaidCurrentYrManual = false;
+  if (Boolean(lp.notPaidCurrentYr) === owed && !(wasManual && !opts?.respectManual)) return false;
   lp.notPaidCurrentYr = owed;
   m.legacyProfile = lp;
   m.markModified("legacyProfile");
@@ -163,7 +174,7 @@ export async function syncNotPaidCurrentYearFlags(now = new Date()): Promise<{
   for await (const m of cursor) {
     scanned++;
     const owed = owesCurrentYearDues(m, paidYearsByMember.get(String(m._id)), now);
-    if (!setNotPaidCurrentYear(m, owed)) continue;
+    if (!setNotPaidCurrentYear(m, owed, { respectManual: true })) continue;
     await m.save();
     if (owed) marked++;
     else cleared++;
