@@ -405,6 +405,42 @@ router.post("/email-templates/:key/test", async (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+const membersByIdsSchema = z.object({
+  ids: z.array(z.string()).max(2000),
+});
+
+/** Slim records for an explicit id list (a renewal category or Find results). */
+router.post("/members/by-ids", async (req, res) => {
+  const parsed = membersByIdsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid member ids" });
+    return;
+  }
+  const ids = [...new Set(parsed.data.ids.filter((id) => mongoose.isValidObjectId(id)))];
+  if (!ids.length) {
+    res.json({ members: [] });
+    return;
+  }
+  const docs = await Member.find({
+    _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) },
+    role: "member",
+  })
+    .select("-passwordHash -notesHistory")
+    .populate("oilCompanyId", "name")
+    .lean();
+  for (const member of docs) {
+    const lp = (member as { legacyProfile?: Record<string, unknown> }).legacyProfile;
+    if (lp && typeof lp === "object") {
+      delete lp.deliveryHistoryRows;
+      delete lp.paymentsHistory;
+      delete lp.programHistory;
+    }
+  }
+  const order = new Map(ids.map((id, index) => [id, index]));
+  docs.sort((a, b) => (order.get(String(a._id)) ?? 0) - (order.get(String(b._id)) ?? 0));
+  res.json({ members: docs });
+});
+
 router.get("/members", async (req, res) => {
   try {
   const q = (req.query.q as string) || "";

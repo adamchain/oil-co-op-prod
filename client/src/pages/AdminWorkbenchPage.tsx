@@ -943,6 +943,8 @@ export default function AdminWorkbenchPage() {
 
   async function loadMembers() {
     if (!token) return;
+    // A renewal category or Find list owns the browser until it is cleared.
+    if (bulkAudienceIds?.length) return;
     const seq = ++memberLoadSeq.current;
     memberLoadAbort.current?.abort();
     const abort = new AbortController();
@@ -1221,14 +1223,67 @@ export default function AdminWorkbenchPage() {
   // Debounced server-side member fetch. Empty query + no filters → 200 most recent of every member.
   // Any structured filter is applied in Mongo so the match set is complete.
   // Non-empty search uses a 350 ms debounce and covers active and inactive members.
+  // A selected mailing audience replaces that browse set entirely.
   useEffect(() => {
     if (!token) return;
+    if (bulkAudienceIds?.length) return;
     const q = quickSearch.trim();
     const delay = q ? 350 : 0;
     const timer = setTimeout(() => { void loadMembers(); }, delay);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quickSearch, token, filters]);
+  }, [quickSearch, token, filters, bulkAudienceIds]);
+
+  useEffect(() => {
+    if (!token || !bulkAudienceIds?.length) return;
+    memberLoadAbort.current?.abort();
+    const seq = ++memberLoadSeq.current;
+    const ids = bulkAudienceIds;
+    let cancelled = false;
+    setMembers([]);
+    setLoading(true);
+    setListError(null);
+    void (async () => {
+      try {
+        const collected: Member[] = [];
+        for (let i = 0; i < ids.length; i += 2000) {
+          const { members: rows } = await api<{ members: Member[] }>("/api/admin/members/by-ids", {
+            method: "POST",
+            token,
+            body: JSON.stringify({ ids: ids.slice(i, i + 2000) }),
+          });
+          if (cancelled || seq !== memberLoadSeq.current) return;
+          collected.push(...(rows || []));
+        }
+        if (cancelled || seq !== memberLoadSeq.current) return;
+        const byId = new Map(
+          collected.map((m) => [
+            m._id,
+            {
+              ...m,
+              legacyProfile: hydrateLegacyProfile({ ...(m.legacyProfile || {}) } as Record<string, unknown>),
+            },
+          ])
+        );
+        const nextRows = ids.flatMap((id) => {
+          const row = byId.get(id);
+          return row ? [row] : [];
+        });
+        setMembers(nextRows);
+        setTotalMemberCount(nextRows.length);
+        setIndex(0);
+      } catch (e) {
+        if (cancelled || seq !== memberLoadSeq.current) return;
+        setListError(e instanceof Error ? e.message : "Could not load the mailing list");
+      } finally {
+        if (!cancelled && seq === memberLoadSeq.current) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, bulkAudienceIds]);
 
   useEffect(() => {
     missingMemberFetchAttempt.current = null;
@@ -2639,7 +2694,9 @@ export default function AdminWorkbenchPage() {
               ? "Loading members…"
               : listError
                 ? listError
-                : `Record ${recordCount} of ${(quickSearch.trim() || filters.length > 0
+                : bulkAudienceIds?.length
+                  ? `Record ${recordCount} of ${filteredMembers.length.toLocaleString()} in ${bulkAudienceMeta?.label || "selected list"}`
+                  : `Record ${recordCount} of ${(quickSearch.trim() || filters.length > 0
                     ? filteredMembers.length
                     : totalMemberCount != null ? totalMemberCount : filteredMembers.length
                   ).toLocaleString()}`}
@@ -3608,7 +3665,7 @@ export default function AdminWorkbenchPage() {
               )}
               <div className="admin-form-grid">
                 <label>
-                  Recipient (selected member)
+                  Recipient ({bulkAudienceIds ? "this list only" : "selected member"})
                   <input className="admin-input" readOnly value={String(mailingMergeData.memberName ?? "")} />
                 </label>
                 <label className="admin-form-span-2">
@@ -3715,6 +3772,38 @@ export default function AdminWorkbenchPage() {
                       use current filter instead
                     </button>
                   </p>
+                )}
+                {bulkAudienceIds && (
+                  <div className="admin-table-wrap" style={{ maxHeight: "280px", overflow: "auto", marginBottom: "0.75rem" }}>
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Member #</th>
+                          <th>Name</th>
+                          <th>Email</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {loading ? (
+                          <tr><td colSpan={3}>Loading this list…</td></tr>
+                        ) : bulkRecipients.length === 0 ? (
+                          <tr><td colSpan={3}>No members in this list.</td></tr>
+                        ) : (
+                          bulkRecipients.map((m) => (
+                            <tr
+                              key={m._id}
+                              onClick={() => selectMemberById(m._id)}
+                              style={{ cursor: "pointer", background: current?._id === m._id ? "#fef3c7" : undefined }}
+                            >
+                              <td>{m.memberNumber || "—"}</td>
+                              <td>{m.firstName} {m.lastName}</td>
+                              <td>{isBlankContactEmail(m.email) ? "—" : m.email}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
                 <div className="admin-actions-row" style={{ gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
                   <button
