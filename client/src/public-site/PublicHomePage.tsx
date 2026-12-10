@@ -13,7 +13,7 @@ import { useSiteText } from "./content/SiteContentContext";
 
 /**
  * Citizen's Oil Co-op public marketing homepage.
- * Hero: headline on the left, price and truck stacked on the right.
+ * Hero: company name at the top left, pitch beside the truck, price stacked above the photo.
  */
 
 type CurrentOilPrice = {
@@ -67,14 +67,15 @@ function CheckLine() {
   );
 }
 
-/** Headline on the left; price, member line, and truck stacked on the right. */
+/** Company name up top; pitch beside the truck; price stacked above the photo. */
 function HeroPriceAbove({ price }: { price: CurrentOilPrice | null }) {
   const t = useSiteText();
   return (
     <section className="mkt-hero mkt-hero--price-above">
       <div className="mkt-hero-bg" aria-hidden />
+      <h1 className="mkt-hero-brand">{t("home.heroBrand")}</h1>
       <div className="mkt-hero-inner">
-        <h1>{t("home.heroHeadline")}</h1>
+        <h2>{t("home.heroHeadline")}</h2>
         <p>{t("home.heroLead")}</p>
         <div className="mkt-hero-actions">
           <Link to="/signup" className="mkt-btn mkt-btn-primary mkt-btn-lg">
@@ -102,14 +103,14 @@ function HeroPriceAbove({ price }: { price: CurrentOilPrice | null }) {
             {t("home.heroPricingLink")}
           </Link>
         </p>
-        <div className="mkt-hero-media mkt-hero-media--compact">
-          <ImageSlot
-            src={siteImageUrl("/site/truck.jpg")}
-            alt="A heating-oil delivery truck at a member's home"
-            label="Photo: heating-oil delivery at a member's home"
-            className="mkt-img-slot--hero"
-          />
-        </div>
+      </div>
+      <div className="mkt-hero-media mkt-hero-media--compact">
+        <ImageSlot
+          src={siteImageUrl("/site/truck.jpg")}
+          alt="A heating-oil delivery truck at a member's home"
+          label="Photo: heating-oil delivery at a member's home"
+          className="mkt-img-slot--hero"
+        />
       </div>
     </section>
   );

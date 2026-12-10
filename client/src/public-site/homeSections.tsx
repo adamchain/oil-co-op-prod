@@ -18,6 +18,7 @@ export const HOME_CONTENT: ContentGroup = {
     { key: "home.heroPhone", label: "Hero phone number", value: "860-561-6011" },
     { key: "home.heroPriceUnit", label: "Hero price unit", value: "/gal" },
     { key: "home.heroPriceWeekPrefix", label: "Hero price week prefix", value: "Average heating oil price week of " },
+    { key: "home.heroBrand", label: "Hero company name", value: "Citizen's Oil Co-op" },
     { key: "home.heroHeadline", label: "Hero headline", value: "Stop overpaying for heating oil & propane." },
     {
       key: "home.heroLead",
