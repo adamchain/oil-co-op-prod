@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { parseLegacyYes } from "../utils/legacyProfile";
+import { mailInvoiceIsOn } from "../utils/mailInvoice";
 import {
   namesLooselyMatch,
   oilCompanyAliases,
@@ -71,6 +72,7 @@ export const STATIC_FILTER_FIELDS: FilterFieldDef[] = [
   { key: "email", label: "Email", type: "text", group: "Contact" },
   { key: "legacyProfile.email2", label: "Email 2", type: "text", group: "Contact" },
   { key: "legacyProfile.emailOptOut", label: "Opted Out", type: "boolean", group: "Contact" },
+  { key: "legacyProfile.mailInvoice", label: "Mail Invoice", type: "boolean", group: "Contact" },
 
   // Status & Workflow
   {
@@ -160,6 +162,7 @@ export const STATIC_FILTER_FIELDS: FilterFieldDef[] = [
   { key: "legacyProfile.electricSignUpDate", label: "Electric Sign Up Date", type: "date", group: "Electric" },
   { key: "legacyProfile.electricAccountNumber", label: "Electric Account #", type: "text", group: "Electric" },
   { key: "legacyProfile.notPaidCurrent", label: "Not Paid Current", type: "boolean", group: "Electric" },
+  { key: "legacyProfile.notPaidCurrentYr", label: "Not Paid Current Year", type: "boolean", group: "Status" },
   { key: "legacyProfile.delinquent", label: "Delinquent", type: "boolean", group: "Electric" },
 
   // Solar
@@ -380,6 +383,16 @@ export function evaluateFilter(
   field: FilterFieldDef | undefined
 ): boolean {
   if (!field) return true;
+  if (filter.field === "legacyProfile.mailInvoice") {
+    const lp =
+      member.legacyProfile && typeof member.legacyProfile === "object"
+        ? (member.legacyProfile as Record<string, unknown>)
+        : {};
+    const on = mailInvoiceIsOn(member.email, lp);
+    if (filter.operator === "is_true") return on;
+    if (filter.operator === "is_false") return !on;
+    return false;
+  }
   let raw = getValueAtPath(member, filter.field);
   if (filter.field === "legacyProfile.waiveFeeLifetime" && !asFilterBool(raw)) {
     raw = member.lifetimeAnnualFeeWaived;

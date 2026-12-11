@@ -1,5 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { api } from "../api";
+import { encodeFilters, type MemberFilter } from "./MemberFilterWidget";
+import { mailInvoiceIsOn } from "../utils/mailInvoice";
 
 export type PaymentFindMember = {
   _id: string;
@@ -17,6 +20,8 @@ type PaymentFindResultRow = {
   id: string;
   memberNumber: string;
   name: string;
+  lastName: string;
+  firstName: string;
   status: string;
   oilCompany: string;
   memberSince: string;
@@ -24,13 +29,19 @@ type PaymentFindResultRow = {
   flags: string;
 };
 
-type FindPresetId = "not_paid" | "delinquent" | "renewal_due" | "seniors" | "custom";
+type FindPresetId = "mail_renewals" | "not_paid" | "custom";
 
-const PRESETS: Array<{ id: FindPresetId; label: string; description: string }> = [
-  { id: "not_paid", label: "Not paid current year", description: "Flagged “Not Paid Current Yr”" },
-  { id: "delinquent", label: "Delinquent", description: "Flagged delinquent" },
-  { id: "renewal_due", label: "Renewal due", description: "Active members who are not lifetime-waived" },
-  { id: "seniors", label: "Senior members", description: "Marked as a senior citizen" },
+const PRESETS: Array<{ id: Exclude<FindPresetId, "custom">; label: string; description: string }> = [
+  {
+    id: "mail_renewals",
+    label: "Mail Renewals",
+    description: "Mail invoice is checked, and they have not paid this year. May mailing.",
+  },
+  {
+    id: "not_paid",
+    label: "Not Paid Current Year",
+    description: "Everyone who still owes this year. Mid-summer mailing.",
+  },
 ];
 
 function memberOilCompany(m: PaymentFindMember, lp: Record<string, unknown>): string {
@@ -57,28 +68,34 @@ export type PaymentFindModalProps = {
   open: boolean;
   onClose: () => void;
   members: PaymentFindMember[];
+  token?: string | null;
   oilCompanyOptions?: { _id: string; name: string; active?: boolean }[];
   selectedMemberId?: string | null;
   onSelectMember: (memberId: string) => void;
-  onEmailResults: (memberIds: string[]) => void;
-  onGenerateInvoices: (memberIds: string[], pastDue?: boolean) => void;
+  onEmailResults: (rows: PaymentFindMember[]) => void;
+  onGenerateInvoices: (rows: PaymentFindMember[], pastDue?: boolean) => void;
 };
 
 const defaultFilters = () => ({
   q: "",
   company: "",
   membershipStatus: "" as "" | "active" | "not_active",
-  delinquent: false,
+  mailInvoice: false,
   notPaidCurrentYr: false,
-  registration: "" as "" | "paid" | "waived" | "unpaid",
-  seniorOnly: false,
-  excludeLifetime: false,
 });
+
+const NOT_PAID_FILTER: MemberFilter = {
+  id: "not-paid-current-year",
+  field: "legacyProfile.notPaidCurrentYr",
+  operator: "is_true",
+  value: "",
+};
 
 export default function PaymentFindModal({
   open,
   onClose,
   members,
+  token = null,
   oilCompanyOptions = [],
   selectedMemberId = null,
   onSelectMember,
@@ -89,6 +106,9 @@ export default function PaymentFindModal({
   const [filters, setFilters] = useState(defaultFilters);
   const [activePreset, setActivePreset] = useState<FindPresetId>("custom");
   const [triggered, setTriggered] = useState(false);
+  const [unpaidMembers, setUnpaidMembers] = useState<PaymentFindMember[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState("");
 
   const companyOptions = useMemo(() => {
     const byKey = new Map<string, string>();
@@ -103,19 +123,53 @@ export default function PaymentFindModal({
     return [...byKey.values()].sort((a, b) => a.localeCompare(b));
   }, [members, oilCompanyOptions]);
 
+  const listCounts = useMemo(() => {
+    let mailRenewals = 0;
+    let notPaid = 0;
+    for (const m of unpaidMembers) {
+      const lp = (m.legacyProfile || {}) as Record<string, unknown>;
+      if (!lp.notPaidCurrentYr) continue;
+      notPaid += 1;
+      if (mailInvoiceIsOn(m.email, lp)) mailRenewals += 1;
+    }
+    return { mailRenewals, notPaid };
+  }, [unpaidMembers]);
+
+  useEffect(() => {
+    if (!open || !token) return;
+    let cancelled = false;
+    setListLoading(true);
+    setListError("");
+    const params = new URLSearchParams({
+      slim: "1",
+      all: "1",
+      filters: encodeFilters([NOT_PAID_FILTER]),
+    });
+    api<{ members: PaymentFindMember[] }>(`/api/admin/members?${params}`, { token })
+      .then((r) => {
+        if (!cancelled) setUnpaidMembers(r.members || []);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setListError(e instanceof Error ? e.message : "Could not load the invoice lists");
+      })
+      .finally(() => {
+        if (!cancelled) setListLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, token]);
+
   const applyPreset = (id: FindPresetId) => {
     const base = defaultFilters();
     setActivePreset(id);
-    if (id === "not_paid") setFilters({ ...base, notPaidCurrentYr: true });
-    else if (id === "delinquent") setFilters({ ...base, delinquent: true });
-    else if (id === "renewal_due") setFilters({ ...base, membershipStatus: "active", excludeLifetime: true });
-    else if (id === "seniors") setFilters({ ...base, seniorOnly: true });
+    if (id === "mail_renewals") setFilters({ ...base, mailInvoice: true, notPaidCurrentYr: true });
+    else if (id === "not_paid") setFilters({ ...base, notPaidCurrentYr: true });
     else setFilters(base);
     setTriggered(true);
   };
 
   const patch = (next: Partial<ReturnType<typeof defaultFilters>>) => {
-    setActivePreset("custom");
     setFilters((prev) => ({ ...prev, ...next }));
   };
 
@@ -129,8 +183,9 @@ export default function PaymentFindModal({
     if (!triggered) return [];
     const qKey = filters.q.trim().toLowerCase();
     const companyKey = filters.company.trim().toLowerCase();
+    const source = activePreset === "custom" ? members : unpaidMembers;
 
-    return members
+    return source
       .map((m) => {
         const lp = (m.legacyProfile || {}) as Record<string, unknown>;
         const name = `${m.firstName || ""} ${m.lastName || ""}`.trim() || "Unknown";
@@ -141,17 +196,8 @@ export default function PaymentFindModal({
             .join(" ");
           if (!blob.includes(qKey)) return null;
         }
-        if (filters.delinquent && !lp.delinquent) return null;
+        if (filters.mailInvoice && !mailInvoiceIsOn(m.email, lp)) return null;
         if (filters.notPaidCurrentYr && !lp.notPaidCurrentYr) return null;
-        if (filters.seniorOnly && !lp.seniorMember) return null;
-        if (filters.excludeLifetime && lp.waiveFeeLifetime) return null;
-
-        if (filters.registration) {
-          const reg = String(lp.registrationPaymentStatus || "").toLowerCase();
-          if (filters.registration === "paid" && reg !== "paid") return null;
-          if (filters.registration === "waived" && reg !== "waived") return null;
-          if (filters.registration === "unpaid" && (reg === "paid" || reg === "waived")) return null;
-        }
 
         if (filters.membershipStatus === "active" && m.status !== "active") return null;
         if (filters.membershipStatus === "not_active" && !isMemberNotActive(m, lp)) return null;
@@ -160,7 +206,7 @@ export default function PaymentFindModal({
         if (companyKey && company.toLowerCase() !== companyKey) return null;
 
         const flags = [
-          lp.delinquent ? "Delinquent" : "",
+          mailInvoiceIsOn(m.email, lp) ? "Mail invoice" : "",
           lp.notPaidCurrentYr ? "Not paid" : "",
           lp.seniorMember ? "Senior" : "",
           lp.waiveFeeLifetime ? "Lifetime" : "",
@@ -172,6 +218,8 @@ export default function PaymentFindModal({
           id: m._id,
           memberNumber: m.memberNumber || "",
           name,
+          lastName: m.lastName || "",
+          firstName: m.firstName || "",
           status: m.status || "—",
           oilCompany: company || "—",
           memberSince: m.createdAt ? formatShortDate(m.createdAt) : "—",
@@ -180,10 +228,20 @@ export default function PaymentFindModal({
         };
       })
       .filter((v): v is PaymentFindResultRow => Boolean(v))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [triggered, filters, members]);
+      .sort((a, b) => {
+        const byLast = a.lastName.localeCompare(b.lastName, undefined, { sensitivity: "base" });
+        if (byLast) return byLast;
+        return a.firstName.localeCompare(b.firstName, undefined, { sensitivity: "base" });
+      });
+  }, [triggered, filters, members, unpaidMembers, activePreset]);
 
-  const resultIds = useMemo(() => results.map((r) => r.id), [results]);
+  const resultMembers = useMemo(() => {
+    if (!triggered) return [];
+    const ids = new Set(results.map((r) => r.id));
+    const source = activePreset === "custom" ? members : unpaidMembers;
+    return source.filter((m) => ids.has(m._id));
+  }, [triggered, results, members, unpaidMembers, activePreset]);
+
   const emailCount = useMemo(() => results.filter((r) => r.hasEmail).length, [results]);
 
   useEffect(() => {
@@ -225,7 +283,7 @@ export default function PaymentFindModal({
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="admin-modal-panel-head">
-          <h2 id={titleId}>Find members — payment &amp; renewal</h2>
+          <h2 id={titleId}>Find members</h2>
           <div className="admin-modal-panel-actions">
             <button type="button" className="admin-btn" onClick={onClose}>
               Close
@@ -239,26 +297,36 @@ export default function PaymentFindModal({
           </p>
         ) : (
           <>
-            <section className="admin-delivery-find-presets" aria-label="Quick searches">
-              <span className="admin-delivery-find-section-label">Quick searches</span>
+            <section className="admin-delivery-find-presets" aria-label="Invoice mailing lists">
+              <span className="admin-delivery-find-section-label">Invoice lists</span>
+              <p className="admin-modal-hint" style={{ margin: "0 0 0.45rem" }}>
+                Both lists shrink as members pay online or a payment is entered. Mail Renewals is everyone with Mail invoice checked who still owes this year.
+              </p>
+              {listError && <p className="admin-error">{listError}</p>}
               <div className="admin-delivery-find-preset-grid">
-                {PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`admin-delivery-find-preset${activePreset === p.id ? " is-active" : ""}`}
-                    onClick={() => applyPreset(p.id)}
-                    title={p.description}
-                  >
-                    <strong>{p.label}</strong>
-                    <span>{p.description}</span>
-                  </button>
-                ))}
+                {PRESETS.map((p) => {
+                  const count = p.id === "mail_renewals" ? listCounts.mailRenewals : listCounts.notPaid;
+                  const countLabel = listLoading
+                    ? "Loading the full list…"
+                    : `${count.toLocaleString()} member${count === 1 ? "" : "s"}`;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`admin-delivery-find-preset${activePreset === p.id ? " is-active" : ""}`}
+                      onClick={() => applyPreset(p.id)}
+                      title={p.description}
+                    >
+                      <strong>{p.label}</strong>
+                      <span>{countLabel} · {p.description}</span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
 
             <section className="admin-delivery-find-filters" aria-label="Search filters">
-              <span className="admin-delivery-find-section-label">Custom filters</span>
+              <span className="admin-delivery-find-section-label">Find one member</span>
               <div className="admin-delivery-search-grid admin-delivery-find-grid">
                 <div className="admin-modal-field admin-delivery-find-span-2">
                   <span>Name / ID / email</span>
@@ -297,38 +365,6 @@ export default function PaymentFindModal({
                     <option value="not_active">Not active / cancelled</option>
                   </select>
                 </div>
-                <div className="admin-modal-field">
-                  <span>Registration</span>
-                  <select
-                    className="admin-input"
-                    value={filters.registration}
-                    onChange={(e) => patch({ registration: e.target.value as "" | "paid" | "waived" | "unpaid" })}
-                  >
-                    <option value="">Any</option>
-                    <option value="paid">Paid</option>
-                    <option value="waived">Waived</option>
-                    <option value="unpaid">Unpaid</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="admin-delivery-find-checks">
-                <label className="admin-modal-find-check">
-                  <input type="checkbox" checked={filters.delinquent} onChange={(e) => patch({ delinquent: e.target.checked })} />
-                  Delinquent
-                </label>
-                <label className="admin-modal-find-check">
-                  <input type="checkbox" checked={filters.notPaidCurrentYr} onChange={(e) => patch({ notPaidCurrentYr: e.target.checked })} />
-                  Not paid current year
-                </label>
-                <label className="admin-modal-find-check">
-                  <input type="checkbox" checked={filters.seniorOnly} onChange={(e) => patch({ seniorOnly: e.target.checked })} />
-                  Senior members only
-                </label>
-                <label className="admin-modal-find-check">
-                  <input type="checkbox" checked={filters.excludeLifetime} onChange={(e) => patch({ excludeLifetime: e.target.checked })} />
-                  Exclude lifetime-waived
-                </label>
               </div>
 
               <div className="admin-delivery-find-actions">
@@ -337,6 +373,7 @@ export default function PaymentFindModal({
                   className="admin-btn admin-btn-primary"
                   onClick={() => {
                     setActivePreset("custom");
+                    setFilters((prev) => ({ ...prev, mailInvoice: false, notPaidCurrentYr: false }));
                     setTriggered(true);
                   }}
                 >
@@ -356,13 +393,13 @@ export default function PaymentFindModal({
 
             {triggered && results.length > 0 && (
               <div className="admin-delivery-find-actions" style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "0.6rem" }}>
-                <button type="button" className="admin-btn admin-btn-primary" onClick={() => onEmailResults(resultIds)}>
-                  Email all {emailCount} with email →
+                <button type="button" className="admin-btn admin-btn-primary" onClick={() => onGenerateInvoices(resultMembers)}>
+                  Print {results.length} invoice{results.length === 1 ? "" : "s"}
                 </button>
-                <button type="button" className="admin-btn" onClick={() => onGenerateInvoices(resultIds)}>
-                  Download {results.length} invoice PDF{results.length === 1 ? "" : "s"}
+                <button type="button" className="admin-btn" onClick={() => onEmailResults(resultMembers)}>
+                  Email {emailCount} with email
                 </button>
-                <button type="button" className="admin-btn" onClick={() => onGenerateInvoices(resultIds, true)}>
+                <button type="button" className="admin-btn" onClick={() => onGenerateInvoices(resultMembers, true)}>
                   Download {results.length} PAST DUE PDF
                 </button>
                 <span className="admin-delivery-find-meta">Click a row to open that member</span>
@@ -387,7 +424,7 @@ export default function PaymentFindModal({
                     {results.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="admin-modal-table-empty">
-                          No members matched. Try a quick search or loosen the filters.
+                          No members are on this list.
                         </td>
                       </tr>
                     ) : (

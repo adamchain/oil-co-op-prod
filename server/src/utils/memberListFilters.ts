@@ -196,6 +196,7 @@ const BOOL_FIELDS: Record<string, { path: string; aliases: string[]; also?: stri
   },
   "legacyProfile.deliveryHistory": { path: "legacyProfile.deliveryHistory", aliases: ["legacyProfile.DELIVERY_H"] },
   "legacyProfile.notPaidCurrent": { path: "legacyProfile.notPaidCurrent", aliases: [] },
+  "legacyProfile.notPaidCurrentYr": { path: "legacyProfile.notPaidCurrentYr", aliases: [] },
   "legacyProfile.delinquent": { path: "legacyProfile.delinquent", aliases: ["legacyProfile.DELINQUENT"] },
 };
 
@@ -316,6 +317,31 @@ function emailEmptyClause(): Record<string, unknown> {
         contactEmailBlankExpr("$legacyProfile.emailRaw"),
       ],
     },
+  };
+}
+
+/**
+ * Same rule as the workbench checkbox: an explicit mailInvoice flag wins.
+ * Otherwise the invoice is mailed when neither email field is a real address.
+ */
+function mailInvoiceOnClause(): Record<string, unknown> {
+  return {
+    $or: [
+      { "legacyProfile.mailInvoice": true },
+      {
+        $and: [
+          { "legacyProfile.mailInvoice": { $not: { $type: "bool" } } },
+          {
+            $expr: {
+              $and: [
+                contactEmailBlankExpr("$email"),
+                contactEmailBlankExpr("$legacyProfile.email2"),
+              ],
+            },
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -648,6 +674,12 @@ async function referralCountClause(operator: string, value: string): Promise<Rec
 
 async function clauseForFilter(filter: EncodedMemberFilter): Promise<Record<string, unknown> | null> {
   const { field, operator, value } = filter;
+  if (field === "legacyProfile.mailInvoice") {
+    const on = mailInvoiceOnClause();
+    if (operator === "is_true") return on;
+    if (operator === "is_false") return { $nor: [on] };
+    return null;
+  }
   if (TEXT_FIELDS.has(field)) return resolvedTextClause(TEXT_PATHS[field] || [field], operator, value);
   if (ENUM_FIELDS.has(field)) return enumClause(field, operator, value);
   if (BOOL_FIELDS[field]) {

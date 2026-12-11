@@ -17,6 +17,7 @@ import {
 import { memberRecordMatchesQuery } from "../utils/memberSearch";
 import { formatPhoneValue } from "../utils/phone";
 import { hydrateLegacyProfile } from "../utils/legacyProfile";
+import { mailInvoiceIsOn } from "../utils/mailInvoice";
 import { oilCompanyNameForCode } from "../utils/oilCompanyCodes";
 import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, resolveMembershipPlan } from "../utils/membershipFees";
 import PaymentFindModal from "../components/PaymentFindModal";
@@ -427,6 +428,12 @@ const WORKSHEET_COLUMNS: WorksheetColumn[] = [
   { key: "email", label: "Email", group: "Contact", get: (m) => (isBlankContactEmail(m.email) ? "" : m.email || "") },
   { key: "email2", label: "Email 2", group: "Contact", get: (m) => lpStr(m, "email2") },
   { key: "emailOptOut", label: "Opted Out", group: "Contact", get: (m) => lpStr(m, "emailOptOut") },
+  {
+    key: "mailInvoice",
+    label: "Mail Invoice",
+    group: "Contact",
+    get: (m) => (mailInvoiceIsOn(m.email, m.legacyProfile as Record<string, unknown> | undefined) ? "Yes" : ""),
+  },
 
   { key: "howJoined", label: "How Joined", group: "Status", get: (m) => lpStr(m, "howJoined") },
   { key: "referralSource", label: "Referral Source", group: "Status", get: (m) => lpStr(m, "referralSource") },
@@ -1959,6 +1966,7 @@ export default function AdminWorkbenchPage() {
   const legacyValue = (key: string) => String(form.legacyProfile[key] ?? "");
 
   const legacyBool = (key: string) => Boolean(form.legacyProfile[key]);
+  const mailInvoiceOn = mailInvoiceIsOn(form.email, form.legacyProfile);
   const membershipCheckboxStyle = (checked: boolean) => ({
     appearance: "none" as const,
     WebkitAppearance: "none" as const,
@@ -2979,6 +2987,30 @@ export default function AdminWorkbenchPage() {
                         checked={legacyBool("emailOptOut")}
                         onChange={(e) => setLegacy("emailOptOut", e.target.checked)}
                         style={membershipCheckboxStyle(legacyBool("emailOptOut"))}
+                      />
+                    </span>
+                  </label>
+                  <label
+                    style={{ flex: "0 0 auto", width: "110px", whiteSpace: "nowrap" }}
+                    title="Mail a paper invoice. Defaults on when the account has no email."
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setLegacy("mailInvoice", !mailInvoiceOn);
+                    }}
+                  >
+                    Mail invoice
+                    <span
+                      className="admin-input"
+                      style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", minHeight: "24px", padding: "0.08rem 0.25rem", border: "none", background: "transparent", boxShadow: "none" }}
+                    >
+                      <input
+                        type="radio"
+                        name="mailInvoice"
+                        checked={mailInvoiceOn}
+                        onChange={() => {
+                          /* Label click owns the toggle so a selected radio can be cleared. */
+                        }}
+                        style={membershipCheckboxStyle(mailInvoiceOn)}
                       />
                     </span>
                   </label>
@@ -4641,14 +4673,15 @@ export default function AdminWorkbenchPage() {
         open={paymentFindOpen}
         onClose={() => setPaymentFindOpen(false)}
         members={members}
+        token={token}
         oilCompanyOptions={oilCompanies}
         selectedMemberId={current?._id ?? null}
         onSelectMember={(id) => {
           selectMemberById(id);
           setPaymentFindOpen(false);
         }}
-        onEmailResults={(ids) => {
-          const rows = members.filter((m) => ids.includes(m._id));
+        onEmailResults={(rows) => {
+          const ids = rows.map((m) => m._id);
           const meta: BulkAudienceMeta = {
             label: "Payment Find results",
             withEmail: rows.filter((m) => !isBlankContactEmail(m.email)).length,
@@ -4660,9 +4693,8 @@ export default function AdminWorkbenchPage() {
           setPaymentFindOpen(false);
           setActionMessage(`Loaded ${ids.length} found members as the mailing audience — compose your message and send.`);
         }}
-        onGenerateInvoices={(ids, pastDue) => {
-          const set = new Set(ids);
-          generateInvoicesFor(members.filter((m) => set.has(m._id)), pastDue);
+        onGenerateInvoices={(rows, pastDue) => {
+          generateInvoicesFor(rows as Member[], pastDue);
           setPaymentFindOpen(false);
         }}
       />

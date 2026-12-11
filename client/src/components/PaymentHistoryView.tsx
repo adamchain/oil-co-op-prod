@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import type { WorkbenchFormState } from "../pages/AdminWorkbenchPage";
+import { mailInvoiceIsOn } from "../utils/mailInvoice";
 import { formatPhoneValue } from "../utils/phone";
 import { MEMBERSHIP_PLAN_META, formatUsdFromCents, resolveMembershipPlan } from "../utils/membershipFees";
 
@@ -177,6 +178,19 @@ export default function PaymentHistoryView({
 }: PaymentHistoryViewProps) {
   const legacyValue = (key: string) => String(form.legacyProfile[key] ?? "");
   const legacyBool = (key: string) => Boolean(form.legacyProfile[key]);
+  const mailInvoiceOn = mailInvoiceIsOn(form.email, form.legacyProfile);
+  const squareCheckStyle = (checked: boolean) => ({
+    appearance: "none" as const,
+    WebkitAppearance: "none" as const,
+    width: "12px",
+    height: "12px",
+    margin: 0,
+    border: "1px solid #94a3b8",
+    borderRadius: "3px",
+    background: checked ? "var(--wb-accent)" : "transparent",
+    boxShadow: checked ? "inset 0 0 0 2px #ffffff" : "none",
+    cursor: "pointer",
+  });
   const setLegacy = (key: string, value: string | boolean) =>
     setForm((f) => {
       const lp = { ...f.legacyProfile, [key]: value };
@@ -405,6 +419,30 @@ export default function PaymentHistoryView({
                 <label className="admin-field admin-field-lg">
                   E Mail
                   <input className="admin-input" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} />
+                </label>
+                <label
+                  className="admin-field"
+                  style={{ width: "92px" }}
+                  title="Mail a paper invoice. Same setting as Data Entry."
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setLegacy("mailInvoice", !mailInvoiceOn);
+                  }}
+                >
+                  Mail invoice
+                  <span
+                    className="admin-input"
+                    style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", minHeight: "24px", padding: "0.08rem 0.25rem", border: "none", background: "transparent", boxShadow: "none" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={mailInvoiceOn}
+                      onChange={() => {
+                        /* Label click owns the toggle so it stays in sync with Data Entry. */
+                      }}
+                      style={squareCheckStyle(mailInvoiceOn)}
+                    />
+                  </span>
                 </label>
               </div>
 
