@@ -297,8 +297,8 @@ export default function PaymentFindModal({
           </p>
         ) : (
           <>
-            <section className="admin-delivery-find-presets" aria-label="Invoice mailing lists">
-              <span className="admin-delivery-find-section-label">Invoice lists</span>
+            <section className="admin-delivery-find-presets" aria-label="Quick searches">
+              <span className="admin-delivery-find-section-label">Quick searches</span>
               <p className="admin-modal-hint" style={{ margin: "0 0 0.45rem" }}>
                 Both lists shrink as members pay online or a payment is entered. Mail Renewals is everyone with Mail invoice checked who still owes this year.
               </p>

@@ -571,7 +571,9 @@ router.get("/members", async (req, res) => {
   });
   const requestAll = String(req.query.all || "") === "1";
   const slim = String(req.query.slim || "") === "1";
-  const listLimit = qTrimmed || flag || requestAll || structuredApplied ? 20000 : 200;
+  // Plain browsing stays on the newest 200. A full list (`all=1`), including
+  // the invoice mailing searches, returns every match.
+  const listLimit = requestAll ? 0 : qTrimmed || flag || structuredApplied ? 20000 : 200;
   // Slim list loads (the workbench) drop delivery/payment history in the query.
   // Those arrays are large enough that a filtered fetch of every match would
   // time out and the UI would keep showing the unfiltered 200.
@@ -598,7 +600,7 @@ router.get("/members", async (req, res) => {
         },
       },
       { $sort: { createdAt: -1 } },
-      { $limit: listLimit },
+      ...(listLimit > 0 ? [{ $limit: listLimit }] : []),
     ]).allowDiskUse(true);
     const ids = ranked.map((row) => row._id);
     if (!ids.length) {
@@ -640,11 +642,9 @@ router.get("/members", async (req, res) => {
         .sort((a, b) => (order.get(String(a._id)) ?? 0) - (order.get(String(b._id)) ?? 0));
     }
   } else {
-    members = await Member.find(filter)
-      .sort({ createdAt: -1 })
-      .limit(listLimit)
-      .populate("oilCompanyId", "name")
-      .lean();
+    const memberQuery = Member.find(filter).sort({ createdAt: -1 });
+    if (listLimit > 0) memberQuery.limit(listLimit);
+    members = await memberQuery.populate("oilCompanyId", "name").lean();
   }
 
   // Strip large embedded arrays that aren't needed for the member list / workbench
