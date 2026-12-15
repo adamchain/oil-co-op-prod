@@ -2993,10 +2993,6 @@ export default function AdminWorkbenchPage() {
                   <label
                     style={{ flex: "0 0 auto", width: "110px", whiteSpace: "nowrap" }}
                     title="Mail a paper invoice. Defaults on when the account has no email."
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setLegacy("mailInvoice", !mailInvoiceOn);
-                    }}
                   >
                     Mail invoice
                     <span
@@ -3004,12 +3000,9 @@ export default function AdminWorkbenchPage() {
                       style={{ display: "flex", alignItems: "center", justifyContent: "flex-start", minHeight: "24px", padding: "0.08rem 0.25rem", border: "none", background: "transparent", boxShadow: "none" }}
                     >
                       <input
-                        type="radio"
-                        name="mailInvoice"
+                        type="checkbox"
                         checked={mailInvoiceOn}
-                        onChange={() => {
-                          /* Label click owns the toggle so a selected radio can be cleared. */
-                        }}
+                        onChange={(e) => setLegacy("mailInvoice", e.target.checked)}
                         style={membershipCheckboxStyle(mailInvoiceOn)}
                       />
                     </span>

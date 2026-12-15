@@ -424,10 +424,6 @@ export default function PaymentHistoryView({
                   className="admin-field"
                   style={{ width: "92px" }}
                   title="Mail a paper invoice. Same setting as Data Entry."
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setLegacy("mailInvoice", !mailInvoiceOn);
-                  }}
                 >
                   Mail invoice
                   <span
@@ -437,9 +433,7 @@ export default function PaymentHistoryView({
                     <input
                       type="checkbox"
                       checked={mailInvoiceOn}
-                      onChange={() => {
-                        /* Label click owns the toggle so it stays in sync with Data Entry. */
-                      }}
+                      onChange={(e) => setLegacy("mailInvoice", e.target.checked)}
                       style={squareCheckStyle(mailInvoiceOn)}
                     />
                   </span>
