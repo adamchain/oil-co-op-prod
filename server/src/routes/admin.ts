@@ -574,6 +574,13 @@ router.get("/members", async (req, res) => {
   // Plain browsing stays on the newest 200. A full list (`all=1`), including
   // the invoice mailing searches, returns every match.
   const listLimit = requestAll ? 0 : qTrimmed || flag || structuredApplied ? 20000 : 200;
+  // Workbench "last record" asks for the oldest page of the plain browse
+  // (newest first). Skip is ignored for search, filters, and full-list loads.
+  const skipRaw = Number.parseInt(String(req.query.skip || "0"), 10);
+  const listSkip =
+    !qTrimmed && !requestAll && !flag && !structuredApplied && Number.isFinite(skipRaw) && skipRaw > 0
+      ? Math.min(Math.floor(skipRaw), 500000)
+      : 0;
   // Slim list loads (the workbench) drop delivery/payment history in the query.
   // Those arrays are large enough that a filtered fetch of every match would
   // time out and the UI would keep showing the unfiltered 200.
@@ -599,7 +606,8 @@ router.get("/members", async (req, res) => {
           },
         },
       },
-      { $sort: { createdAt: -1 } },
+      { $sort: { createdAt: -1, _id: -1 } },
+      ...(listSkip > 0 ? [{ $skip: listSkip }] : []),
       ...(listLimit > 0 ? [{ $limit: listLimit }] : []),
     ]).allowDiskUse(true);
     const ids = ranked.map((row) => row._id);
@@ -642,7 +650,8 @@ router.get("/members", async (req, res) => {
         .sort((a, b) => (order.get(String(a._id)) ?? 0) - (order.get(String(b._id)) ?? 0));
     }
   } else {
-    const memberQuery = Member.find(filter).sort({ createdAt: -1 });
+    const memberQuery = Member.find(filter).sort({ createdAt: -1, _id: -1 });
+    if (listSkip > 0) memberQuery.skip(listSkip);
     if (listLimit > 0) memberQuery.limit(listLimit);
     members = await memberQuery.populate("oilCompanyId", "name").lean();
   }

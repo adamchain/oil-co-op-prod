@@ -600,6 +600,9 @@ export default function AdminWorkbenchPage() {
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [totalMemberCount, setTotalMemberCount] = useState<number | null>(null);
+  // Plain browse is the newest 200. Last-record moves this window to the end.
+  const [browseSkip, setBrowseSkip] = useState(0);
+  const selectAfterLoadRef = useRef<"first" | "last" | null>(null);
   const memberLoadSeq = useRef(0);
   const memberLoadAbort = useRef<AbortController | null>(null);
   const [oilCompanies, setOilCompanies] = useState<OilCompany[]>([]);
@@ -963,6 +966,8 @@ export default function AdminWorkbenchPage() {
       const params = new URLSearchParams({ slim: "1" });
       // Browse, search, and filters include every member, active or not.
       if (q) params.set("q", q);
+      // Last-record loads the oldest page. Search and filters always start at 0.
+      if (!q && filters.length === 0 && browseSkip > 0) params.set("skip", String(browseSkip));
       // Every structured filter is applied in Mongo so the result is the full
       // match set, not the 200 most recently loaded records.
       const enc = encodeFilters(filters);
@@ -1004,6 +1009,11 @@ export default function AdminWorkbenchPage() {
           suppressIndexResetRef.current = true;
           setIndex(idx);
         }
+      }
+      const navIntent = selectAfterLoadRef.current;
+      if (navIntent) {
+        selectAfterLoadRef.current = null;
+        setIndex(navIntent === "last" ? Math.max(0, nextRows.length - 1) : 0);
       }
       if (total != null) setTotalMemberCount(total);
     } catch (e) {
@@ -1227,7 +1237,8 @@ export default function AdminWorkbenchPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  // Debounced server-side member fetch. Empty query + no filters → 200 most recent of every member.
+  // Debounced server-side member fetch. Empty query + no filters → 200 most recent of every member,
+  // or the oldest 200 when the last-record arrow has moved the window.
   // Any structured filter is applied in Mongo so the match set is complete.
   // Non-empty search uses a 350 ms debounce and covers active and inactive members.
   // A selected mailing audience replaces that browse set entirely.
@@ -1235,11 +1246,16 @@ export default function AdminWorkbenchPage() {
     if (!token) return;
     if (bulkAudienceIds?.length) return;
     const q = quickSearch.trim();
+    const browsing = !q && filters.length === 0;
+    if (!browsing && browseSkip !== 0) {
+      setBrowseSkip(0);
+      return;
+    }
     const delay = q ? 350 : 0;
     const timer = setTimeout(() => { void loadMembers(); }, delay);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quickSearch, token, filters, bulkAudienceIds]);
+  }, [quickSearch, token, filters, bulkAudienceIds, browseSkip]);
 
   useEffect(() => {
     if (!token || !bulkAudienceIds?.length) return;
@@ -1615,7 +1631,10 @@ export default function AdminWorkbenchPage() {
       .slice(0, 5);
   }
 
-  const recordCount = `${filteredMembers.length ? Math.min(index + 1, filteredMembers.length) : 0}`;
+  const browsingWindow = !quickSearch.trim() && filters.length === 0 && !bulkAudienceIds?.length;
+  const recordCount = `${filteredMembers.length
+    ? (browsingWindow ? browseSkip : 0) + Math.min(index + 1, filteredMembers.length)
+    : 0}`;
 
   const selectedOilCompanyRecord = useMemo(
     () => oilCompanies.find((oc) => oc._id === form.oilCompanyId) || null,
@@ -1795,9 +1814,42 @@ export default function AdminWorkbenchPage() {
     );
 
   const nav = (kind: "first" | "prev" | "next" | "last") => {
-    if (!filteredMembers.length) return;
-    if (kind === "first") setIndex(0);
-    if (kind === "last") setIndex(filteredMembers.length - 1);
+    if (!filteredMembers.length && kind !== "first" && kind !== "last") return;
+    // A ?member= link would pull that record back to the front after the page loads.
+    const dropMemberDeepLink = () => {
+      setSearchParams((prev) => {
+        if (!prev.get("member")) return prev;
+        suppressIndexResetRef.current = true;
+        const np = new URLSearchParams(prev);
+        np.delete("member");
+        return np;
+      }, { replace: true });
+    };
+    const browsing = !quickSearch.trim() && filters.length === 0 && !bulkAudienceIds?.length;
+    const total = totalMemberCount ?? filteredMembers.length;
+    if (kind === "first") {
+      dropMemberDeepLink();
+      if (browsing && browseSkip > 0) {
+        selectAfterLoadRef.current = "first";
+        setBrowseSkip(0);
+        return;
+      }
+      setIndex(0);
+      return;
+    }
+    if (kind === "last") {
+      dropMemberDeepLink();
+      if (browsing && total > filteredMembers.length) {
+        const skip = Math.max(0, total - 200);
+        if (skip !== browseSkip) {
+          selectAfterLoadRef.current = "last";
+          setBrowseSkip(skip);
+          return;
+        }
+      }
+      setIndex(Math.max(0, filteredMembers.length - 1));
+      return;
+    }
     if (kind === "prev") setIndex((i) => Math.max(0, i - 1));
     if (kind === "next") setIndex((i) => Math.min(filteredMembers.length - 1, i + 1));
   };
