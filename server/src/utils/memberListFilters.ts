@@ -385,6 +385,16 @@ function oilStatusEquals(value: string): Record<string, unknown> {
   return { "legacyProfile.oilWorkbenchStatus": enumRegex(value) };
 }
 
+/** Oil status is ACTIVE, or propane status is ACTIVE. */
+function activeOilOrPropaneClause(): Record<string, unknown> {
+  return {
+    $or: [
+      { "legacyProfile.oilWorkbenchStatus": enumRegex("ACTIVE") },
+      { "legacyProfile.propaneStatus": enumRegex("ACTIVE") },
+    ],
+  };
+}
+
 function oilStatusEmpty(): Record<string, unknown> {
   return blankClause("legacyProfile.oilWorkbenchStatus");
 }
@@ -676,6 +686,12 @@ async function clauseForFilter(filter: EncodedMemberFilter): Promise<Record<stri
   const { field, operator, value } = filter;
   if (field === "legacyProfile.mailInvoice") {
     const on = mailInvoiceOnClause();
+    if (operator === "is_true") return on;
+    if (operator === "is_false") return { $nor: [on] };
+    return null;
+  }
+  if (field === "activeOilOrPropane") {
+    const on = activeOilOrPropaneClause();
     if (operator === "is_true") return on;
     if (operator === "is_false") return { $nor: [on] };
     return null;

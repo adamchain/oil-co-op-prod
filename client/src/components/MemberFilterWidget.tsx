@@ -102,6 +102,7 @@ export const STATIC_FILTER_FIELDS: FilterFieldDef[] = [
   { key: "renewalOnHold", label: "Renewal On Hold", type: "boolean", group: "Status" },
 
   // Oil
+  { key: "activeOilOrPropane", label: "Active Oil or Propane", type: "boolean", group: "Oil" },
   { key: "oilCompanyId._id", label: "Oil Company", type: "ref", group: "Oil" },
   { key: "legacyProfile.oilId", label: "Oil ID", type: "text", group: "Oil" },
   { key: "legacyProfile.oilStartDate", label: "Oil Start Date", type: "date", group: "Oil" },
@@ -377,12 +378,27 @@ function normEnum(value: unknown): string {
   return String(value ?? "").trim().toUpperCase().replace(/\s+/g, " ");
 }
 
+/** Oil status radio is ACTIVE, or the propane status radio is ACTIVE. */
+export function memberHasActiveOilOrPropane(member: Record<string, unknown>): boolean {
+  const lp =
+    member.legacyProfile && typeof member.legacyProfile === "object"
+      ? (member.legacyProfile as Record<string, unknown>)
+      : {};
+  return normEnum(lp.oilWorkbenchStatus) === "ACTIVE" || normEnum(lp.propaneStatus) === "ACTIVE";
+}
+
 export function evaluateFilter(
   member: Record<string, unknown>,
   filter: MemberFilter,
   field: FilterFieldDef | undefined
 ): boolean {
   if (!field) return true;
+  if (filter.field === "activeOilOrPropane") {
+    const on = memberHasActiveOilOrPropane(member);
+    if (filter.operator === "is_true") return on;
+    if (filter.operator === "is_false") return !on;
+    return false;
+  }
   if (filter.field === "legacyProfile.mailInvoice") {
     const lp =
       member.legacyProfile && typeof member.legacyProfile === "object"
