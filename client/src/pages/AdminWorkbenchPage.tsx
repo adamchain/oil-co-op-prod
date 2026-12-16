@@ -21,7 +21,7 @@ import { mailInvoiceIsOn } from "../utils/mailInvoice";
 import { oilCompanyNameForCode } from "../utils/oilCompanyCodes";
 import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, resolveMembershipPlan } from "../utils/membershipFees";
 import PaymentFindModal from "../components/PaymentFindModal";
-import { type InvoiceMember } from "../utils/invoice";
+import { type InvoiceMember, membershipSeasonChoices, membershipSeasonLabel, currentMembershipSeasonStart } from "../utils/invoice";
 import { downloadMembershipInvoicePdf } from "../utils/invoicePdf";
 import { LETTER_ORG, plainTextToEmailMiddle, previewPopupDocument, wrapEmailPreview, wrapLetterPreview, letterContextFromMember } from "../utils/emailPreview";
 import RichEmailEditor, { htmlToPlainText } from "../components/RichEmailEditor";
@@ -653,6 +653,7 @@ export default function AdminWorkbenchPage() {
   const [mailSending, setMailSending] = useState(false);
   const [bulkSending, setBulkSending] = useState(false);
   const [paymentFindOpen, setPaymentFindOpen] = useState(false);
+  const [invoiceSeasonStart, setInvoiceSeasonStart] = useState(() => currentMembershipSeasonStart());
   // When set (from a renewal list or Payment Find), bulk email targets these members instead of the current filter.
   const [bulkAudienceIds, setBulkAudienceIds] = useState<string[] | null>(storedAudience.ids);
   const [bulkAudienceMeta, setBulkAudienceMeta] = useState<BulkAudienceMeta | null>(storedAudience.meta);
@@ -2659,16 +2660,18 @@ export default function AdminWorkbenchPage() {
       };
     });
 
+  const invoiceSeason = membershipSeasonLabel(invoiceSeasonStart);
+
   const generateInvoicesFor = (list: Member[], pastDue = false) => {
     const withAddress = list.filter((m) => String(m.addressLine1 || "").trim());
     if (withAddress.length === 0) {
       setActionMessage("No members with a mailing address to invoice.");
       return;
     }
-    downloadMembershipInvoicePdf(toInvoiceMembers(withAddress), { pastDue });
+    downloadMembershipInvoicePdf(toInvoiceMembers(withAddress), { pastDue, season: invoiceSeason });
     const label = pastDue ? "past-due invoice" : "invoice";
     setActionMessage(
-      `Downloaded a PDF with ${withAddress.length} ${label} sheet${withAddress.length === 1 ? "" : "s"} (3 per page). Open it and print at 100% / Actual Size.`
+      `Downloaded a PDF with ${withAddress.length} ${invoiceSeason} ${label} sheet${withAddress.length === 1 ? "" : "s"} (3 per page). Open it and print at 100% / Actual Size.`
     );
   };
 
@@ -3636,6 +3639,18 @@ export default function AdminWorkbenchPage() {
               <button type="button" className="admin-btn admin-btn-primary" onClick={() => setPaymentFindOpen(true)}>
                 Find members…
               </button>
+              <label style={{ display: "flex", flexDirection: "column", gap: "0.15rem", width: "148px", margin: 0, fontSize: "0.72rem", fontWeight: 600 }} title="Year printed on the invoice heading">
+                Invoice year
+                <select
+                  className="admin-input"
+                  value={invoiceSeasonStart}
+                  onChange={(e) => setInvoiceSeasonStart(Number(e.target.value))}
+                >
+                  {membershipSeasonChoices().map((year) => (
+                    <option key={year} value={year}>{membershipSeasonLabel(year)}</option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 className="admin-btn"
@@ -4738,6 +4753,8 @@ export default function AdminWorkbenchPage() {
           setPaymentFindOpen(false);
           setActionMessage(`Loaded ${ids.length} found members as the mailing audience — compose your message and send.`);
         }}
+        invoiceSeasonStart={invoiceSeasonStart}
+        onInvoiceSeasonStartChange={setInvoiceSeasonStart}
         onGenerateInvoices={(rows, pastDue) => {
           generateInvoicesFor(rows as Member[], pastDue);
           setPaymentFindOpen(false);

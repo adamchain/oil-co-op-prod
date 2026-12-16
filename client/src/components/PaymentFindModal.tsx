@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { encodeFilters, type MemberFilter } from "./MemberFilterWidget";
+import { membershipSeasonChoices, membershipSeasonLabel } from "../utils/invoice";
 import { mailInvoiceIsOn } from "../utils/mailInvoice";
 
 export type PaymentFindMember = {
@@ -74,6 +75,8 @@ export type PaymentFindModalProps = {
   onSelectMember: (memberId: string) => void;
   onEmailResults: (rows: PaymentFindMember[]) => void;
   onGenerateInvoices: (rows: PaymentFindMember[], pastDue?: boolean) => void;
+  invoiceSeasonStart: number;
+  onInvoiceSeasonStartChange: (year: number) => void;
 };
 
 const defaultFilters = () => ({
@@ -101,6 +104,8 @@ export default function PaymentFindModal({
   onSelectMember,
   onEmailResults,
   onGenerateInvoices,
+  invoiceSeasonStart,
+  onInvoiceSeasonStartChange,
 }: PaymentFindModalProps) {
   const titleId = useId();
   const [filters, setFilters] = useState(defaultFilters);
@@ -393,6 +398,18 @@ export default function PaymentFindModal({
 
             {triggered && results.length > 0 && (
               <div className="admin-delivery-find-actions" style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "0.6rem" }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: "0.15rem", width: "148px", margin: 0, fontSize: "0.72rem", fontWeight: 600 }} title="Year printed on the invoice heading">
+                  Invoice year
+                  <select
+                    className="admin-input"
+                    value={invoiceSeasonStart}
+                    onChange={(e) => onInvoiceSeasonStartChange(Number(e.target.value))}
+                  >
+                    {membershipSeasonChoices().map((year) => (
+                      <option key={year} value={year}>{membershipSeasonLabel(year)}</option>
+                    ))}
+                  </select>
+                </label>
                 <button type="button" className="admin-btn admin-btn-primary" onClick={() => onGenerateInvoices(resultMembers)}>
                   Download {results.length} invoice{results.length === 1 ? "" : "s"}
                 </button>

@@ -57,12 +57,26 @@ function escapeHtml(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** The membership season starting the coming (or current) June 1. */
-export function currentMembershipSeason(now = new Date()): string {
+/** Start year of the membership season that opened the coming (or current) June 1. */
+export function currentMembershipSeasonStart(now = new Date()): number {
   const y = now.getFullYear();
   // June (month index 5) or later belongs to the year→year+1 season.
-  const start = now.getMonth() >= 5 ? y : y - 1;
-  return `${start}-${start + 1}`;
+  return now.getMonth() >= 5 ? y : y - 1;
+}
+
+/** The membership season starting the coming (or current) June 1, e.g. "2026-2027". */
+export function currentMembershipSeason(now = new Date()): string {
+  return membershipSeasonLabel(currentMembershipSeasonStart(now));
+}
+
+export function membershipSeasonLabel(startYear: number): string {
+  return `${startYear}-${startYear + 1}`;
+}
+
+/** A few seasons around the current one, for the invoice year control. */
+export function membershipSeasonChoices(now = new Date()): number[] {
+  const start = currentMembershipSeasonStart(now);
+  return [start - 1, start, start + 1, start + 2, start + 3];
 }
 
 export function todayShort(now = new Date()): string {
