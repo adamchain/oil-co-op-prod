@@ -394,7 +394,7 @@ export default function PaymentFindModal({
             {triggered && results.length > 0 && (
               <div className="admin-delivery-find-actions" style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "0.6rem" }}>
                 <button type="button" className="admin-btn admin-btn-primary" onClick={() => onGenerateInvoices(resultMembers)}>
-                  Print {results.length} invoice{results.length === 1 ? "" : "s"}
+                  Download {results.length} invoice{results.length === 1 ? "" : "s"}
                 </button>
                 <button type="button" className="admin-btn" onClick={() => onEmailResults(resultMembers)}>
                   Email {emailCount} with email

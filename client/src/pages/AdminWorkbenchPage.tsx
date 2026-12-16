@@ -3653,7 +3653,7 @@ export default function AdminWorkbenchPage() {
                 Download PAST DUE PDF (this member)
               </button>
               <span className="admin-meta">
-                Find a group to email or print invoices, or generate one invoice for the open member.
+                Find a group to email or download invoices, or generate one invoice for the open member.
               </span>
             </div>
             {current ? (
