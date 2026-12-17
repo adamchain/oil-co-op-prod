@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { encodeFilters, type MemberFilter } from "./MemberFilterWidget";
-import { membershipSeasonChoices, membershipSeasonLabel } from "../utils/invoice";
+import { membershipSeasonChoices, membershipSeasonLabel, type InvoiceCopy } from "../utils/invoice";
+import InvoiceCopyEditor from "./InvoiceCopyEditor";
 import { mailInvoiceIsOn } from "../utils/mailInvoice";
 
 export type PaymentFindMember = {
@@ -36,7 +37,7 @@ const PRESETS: Array<{ id: Exclude<FindPresetId, "custom">; label: string; descr
   {
     id: "mail_renewals",
     label: "Mail Renewals",
-    description: "Mail invoice is checked, and they have not paid this year. May mailing.",
+    description: "Everyone with the Mail invoice box checked. May mailing.",
   },
   {
     id: "not_paid",
@@ -77,6 +78,8 @@ export type PaymentFindModalProps = {
   onGenerateInvoices: (rows: PaymentFindMember[], pastDue?: boolean) => void;
   invoiceSeasonStart: number;
   onInvoiceSeasonStartChange: (year: number) => void;
+  invoiceCopy: InvoiceCopy;
+  onInvoiceCopyChange: (patch: Partial<InvoiceCopy>) => void;
 };
 
 const defaultFilters = () => ({
@@ -94,6 +97,13 @@ const NOT_PAID_FILTER: MemberFilter = {
   value: "",
 };
 
+const MAIL_INVOICE_FILTER: MemberFilter = {
+  id: "mail-invoice",
+  field: "legacyProfile.mailInvoice",
+  operator: "is_true",
+  value: "",
+};
+
 export default function PaymentFindModal({
   open,
   onClose,
@@ -106,12 +116,15 @@ export default function PaymentFindModal({
   onGenerateInvoices,
   invoiceSeasonStart,
   onInvoiceSeasonStartChange,
+  invoiceCopy,
+  onInvoiceCopyChange,
 }: PaymentFindModalProps) {
   const titleId = useId();
   const [filters, setFilters] = useState(defaultFilters);
   const [activePreset, setActivePreset] = useState<FindPresetId>("custom");
   const [triggered, setTriggered] = useState(false);
   const [unpaidMembers, setUnpaidMembers] = useState<PaymentFindMember[]>([]);
+  const [mailInvoiceMembers, setMailInvoiceMembers] = useState<PaymentFindMember[]>([]);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState("");
 
@@ -129,30 +142,31 @@ export default function PaymentFindModal({
   }, [members, oilCompanyOptions]);
 
   const listCounts = useMemo(() => {
-    let mailRenewals = 0;
-    let notPaid = 0;
-    for (const m of unpaidMembers) {
-      const lp = (m.legacyProfile || {}) as Record<string, unknown>;
-      if (!lp.notPaidCurrentYr) continue;
-      notPaid += 1;
-      if (mailInvoiceIsOn(m.email, lp)) mailRenewals += 1;
-    }
+    const mailRenewals = mailInvoiceMembers.filter((m) =>
+      mailInvoiceIsOn(m.email, (m.legacyProfile || {}) as Record<string, unknown>)
+    ).length;
+    const notPaid = unpaidMembers.filter((m) => Boolean((m.legacyProfile || {}).notPaidCurrentYr)).length;
     return { mailRenewals, notPaid };
-  }, [unpaidMembers]);
+  }, [mailInvoiceMembers, unpaidMembers]);
 
   useEffect(() => {
     if (!open || !token) return;
     let cancelled = false;
     setListLoading(true);
     setListError("");
-    const params = new URLSearchParams({
-      slim: "1",
-      all: "1",
-      filters: encodeFilters([NOT_PAID_FILTER]),
-    });
-    api<{ members: PaymentFindMember[] }>(`/api/admin/members?${params}`, { token })
-      .then((r) => {
-        if (!cancelled) setUnpaidMembers(r.members || []);
+    const load = (filters: MemberFilter[]) => {
+      const params = new URLSearchParams({
+        slim: "1",
+        all: "1",
+        filters: encodeFilters(filters),
+      });
+      return api<{ members: PaymentFindMember[] }>(`/api/admin/members?${params}`, { token });
+    };
+    Promise.all([load([NOT_PAID_FILTER]), load([MAIL_INVOICE_FILTER])])
+      .then(([unpaid, mailed]) => {
+        if (cancelled) return;
+        setUnpaidMembers(unpaid.members || []);
+        setMailInvoiceMembers(mailed.members || []);
       })
       .catch((e: unknown) => {
         if (!cancelled) setListError(e instanceof Error ? e.message : "Could not load the invoice lists");
@@ -168,7 +182,7 @@ export default function PaymentFindModal({
   const applyPreset = (id: FindPresetId) => {
     const base = defaultFilters();
     setActivePreset(id);
-    if (id === "mail_renewals") setFilters({ ...base, mailInvoice: true, notPaidCurrentYr: true });
+    if (id === "mail_renewals") setFilters({ ...base, mailInvoice: true });
     else if (id === "not_paid") setFilters({ ...base, notPaidCurrentYr: true });
     else setFilters(base);
     setTriggered(true);
@@ -188,7 +202,8 @@ export default function PaymentFindModal({
     if (!triggered) return [];
     const qKey = filters.q.trim().toLowerCase();
     const companyKey = filters.company.trim().toLowerCase();
-    const source = activePreset === "custom" ? members : unpaidMembers;
+    const source =
+      activePreset === "mail_renewals" ? mailInvoiceMembers : activePreset === "not_paid" ? unpaidMembers : members;
 
     return source
       .map((m) => {
@@ -238,14 +253,15 @@ export default function PaymentFindModal({
         if (byLast) return byLast;
         return a.firstName.localeCompare(b.firstName, undefined, { sensitivity: "base" });
       });
-  }, [triggered, filters, members, unpaidMembers, activePreset]);
+  }, [triggered, filters, members, unpaidMembers, mailInvoiceMembers, activePreset]);
 
   const resultMembers = useMemo(() => {
     if (!triggered) return [];
     const ids = new Set(results.map((r) => r.id));
-    const source = activePreset === "custom" ? members : unpaidMembers;
+    const source =
+      activePreset === "mail_renewals" ? mailInvoiceMembers : activePreset === "not_paid" ? unpaidMembers : members;
     return source.filter((m) => ids.has(m._id));
-  }, [triggered, results, members, unpaidMembers, activePreset]);
+  }, [triggered, results, members, unpaidMembers, mailInvoiceMembers, activePreset]);
 
   const emailCount = useMemo(() => results.filter((r) => r.hasEmail).length, [results]);
 
@@ -305,7 +321,7 @@ export default function PaymentFindModal({
             <section className="admin-delivery-find-presets" aria-label="Quick searches">
               <span className="admin-delivery-find-section-label">Quick searches</span>
               <p className="admin-modal-hint" style={{ margin: "0 0 0.45rem" }}>
-                Both lists shrink as members pay online or a payment is entered. Mail Renewals is everyone with Mail invoice checked who still owes this year.
+                Mail Renewals is everyone with the Mail invoice box checked. Not Paid Current Year shrinks as members pay online or a payment is entered.
               </p>
               {listError && <p className="admin-error">{listError}</p>}
               <div className="admin-delivery-find-preset-grid">
@@ -398,6 +414,13 @@ export default function PaymentFindModal({
 
             {triggered && results.length > 0 && (
               <div className="admin-delivery-find-actions" style={{ borderTop: "1px solid var(--admin-border)", paddingTop: "0.6rem" }}>
+                <div style={{ flex: "1 0 100%", display: "flex", justifyContent: "center", marginBottom: "0.35rem" }}>
+                  <InvoiceCopyEditor
+                    season={membershipSeasonLabel(invoiceSeasonStart)}
+                    copy={invoiceCopy}
+                    onChange={onInvoiceCopyChange}
+                  />
+                </div>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.15rem", width: "148px", margin: 0, fontSize: "0.72rem", fontWeight: 600 }} title="Year printed on the invoice heading">
                   Invoice year
                   <select

@@ -21,7 +21,17 @@ import { mailInvoiceIsOn } from "../utils/mailInvoice";
 import { oilCompanyNameForCode } from "../utils/oilCompanyCodes";
 import { MEMBERSHIP_PLAN_META, duesCollectionYear, formatUsdFromCents, resolveMembershipPlan } from "../utils/membershipFees";
 import PaymentFindModal from "../components/PaymentFindModal";
-import { type InvoiceMember, membershipSeasonChoices, membershipSeasonLabel, currentMembershipSeasonStart } from "../utils/invoice";
+import InvoiceCopyEditor from "../components/InvoiceCopyEditor";
+import {
+  type InvoiceCopy,
+  type InvoiceMember,
+  INVOICE_COPY_STORAGE_KEY,
+  membershipSeasonChoices,
+  membershipSeasonLabel,
+  currentMembershipSeasonStart,
+  invoiceCopyForSeason,
+  readStoredInvoiceCopy,
+} from "../utils/invoice";
 import { downloadMembershipInvoicePdf } from "../utils/invoicePdf";
 import { LETTER_ORG, plainTextToEmailMiddle, previewPopupDocument, wrapEmailPreview, wrapLetterPreview, letterContextFromMember } from "../utils/emailPreview";
 import RichEmailEditor, { htmlToPlainText } from "../components/RichEmailEditor";
@@ -654,6 +664,9 @@ export default function AdminWorkbenchPage() {
   const [bulkSending, setBulkSending] = useState(false);
   const [paymentFindOpen, setPaymentFindOpen] = useState(false);
   const [invoiceSeasonStart, setInvoiceSeasonStart] = useState(() => currentMembershipSeasonStart());
+  const [invoiceCopy, setInvoiceCopy] = useState<InvoiceCopy>(() =>
+    readStoredInvoiceCopy(membershipSeasonLabel(currentMembershipSeasonStart()))
+  );
   // When set (from a renewal list or Payment Find), bulk email targets these members instead of the current filter.
   const [bulkAudienceIds, setBulkAudienceIds] = useState<string[] | null>(storedAudience.ids);
   const [bulkAudienceMeta, setBulkAudienceMeta] = useState<BulkAudienceMeta | null>(storedAudience.meta);
@@ -2662,13 +2675,29 @@ export default function AdminWorkbenchPage() {
 
   const invoiceSeason = membershipSeasonLabel(invoiceSeasonStart);
 
+  useEffect(() => {
+    setInvoiceCopy((prev) => invoiceCopyForSeason(prev, invoiceSeason));
+  }, [invoiceSeason]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(INVOICE_COPY_STORAGE_KEY, JSON.stringify(invoiceCopy));
+    } catch {
+      /* ignore quota / private mode */
+    }
+  }, [invoiceCopy]);
+
   const generateInvoicesFor = (list: Member[], pastDue = false) => {
     const withAddress = list.filter((m) => String(m.addressLine1 || "").trim());
     if (withAddress.length === 0) {
       setActionMessage("No members with a mailing address to invoice.");
       return;
     }
-    downloadMembershipInvoicePdf(toInvoiceMembers(withAddress), { pastDue, season: invoiceSeason });
+    downloadMembershipInvoicePdf(toInvoiceMembers(withAddress), {
+      pastDue,
+      season: invoiceSeason,
+      copy: invoiceCopy,
+    });
     const label = pastDue ? "past-due invoice" : "invoice";
     setActionMessage(
       `Downloaded a PDF with ${withAddress.length} ${invoiceSeason} ${label} sheet${withAddress.length === 1 ? "" : "s"} (3 per page). Open it and print at 100% / Actual Size.`
@@ -3635,6 +3664,13 @@ export default function AdminWorkbenchPage() {
 
         {activeTab === "PAYMENT HISTORY" && (
           <>
+            <div style={{ display: "flex", justifyContent: "center", marginBottom: "0.75rem" }}>
+              <InvoiceCopyEditor
+                season={invoiceSeason}
+                copy={invoiceCopy}
+                onChange={(patch) => setInvoiceCopy((prev) => ({ ...prev, ...patch }))}
+              />
+            </div>
             <div className="admin-actions-row" style={{ gap: "0.5rem", alignItems: "center", flexWrap: "wrap", marginBottom: "0.6rem" }}>
               <button type="button" className="admin-btn admin-btn-primary" onClick={() => setPaymentFindOpen(true)}>
                 Find members…
@@ -4755,6 +4791,8 @@ export default function AdminWorkbenchPage() {
         }}
         invoiceSeasonStart={invoiceSeasonStart}
         onInvoiceSeasonStartChange={setInvoiceSeasonStart}
+        invoiceCopy={invoiceCopy}
+        onInvoiceCopyChange={(patch) => setInvoiceCopy((prev) => ({ ...prev, ...patch }))}
         onGenerateInvoices={(rows, pastDue) => {
           generateInvoicesFor(rows as Member[], pastDue);
           setPaymentFindOpen(false);

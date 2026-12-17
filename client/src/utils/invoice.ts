@@ -37,7 +37,117 @@ export type InvoiceOptions = {
   /** PDF only: nudge the recipient block right/down (inches) to align with the #10 window. */
   winLeftIn?: number;
   winTopIn?: number;
+  /**
+   * Wording inside the renewal box. Positions of the heading, the two
+   * checkbox labels, and the note under them stay fixed — only the text changes.
+   */
+  copy?: InvoiceCopy;
 };
+
+/** Editable wording for the renewal box. Layout slots are not part of this. */
+export type InvoiceCopy = {
+  /** Top line, e.g. "2026-2027 membership renewal". */
+  title: string;
+  /** Text beside the left checkbox, e.g. "$35.00 Member". */
+  memberLabel: string;
+  /** Text beside the right checkbox, e.g. "$25.00 Senior Citizen". */
+  seniorLabel: string;
+  /** Note under the checkboxes. A single newline separates the two printed lines. */
+  description: string;
+};
+
+export const INVOICE_MEMBER_PRICE = 35;
+export const INVOICE_SENIOR_PRICE = 25;
+export const INVOICE_COPY_STORAGE_KEY = "oilcoop.invoiceCopy.v1";
+
+const SEASON_TITLE_RE = /^\d{4}-\d{4} membership renewal$/;
+
+export function defaultInvoiceTitle(season: string): string {
+  return `${season} membership renewal`;
+}
+
+export function defaultInvoiceCopy(season: string): InvoiceCopy {
+  return {
+    title: defaultInvoiceTitle(season),
+    memberLabel: `$${INVOICE_MEMBER_PRICE}.00 Member`,
+    seniorLabel: `$${INVOICE_SENIOR_PRICE}.00 Senior Citizen`,
+    description:
+      "Checks payable: Citizen's Oil Co-op, Inc. or go to oilco-op.com. Thank you.\nPlease email meredith@oilco-op.com if you are no longer using the Co-op.",
+  };
+}
+
+/** Keep a stock "YYYY-YYYY membership renewal" heading in step with the selected season. */
+export function invoiceCopyForSeason(copy: InvoiceCopy, season: string): InvoiceCopy {
+  const nextTitle = defaultInvoiceTitle(season);
+  if (SEASON_TITLE_RE.test(copy.title.trim()) && copy.title.trim() !== nextTitle) {
+    return { ...copy, title: nextTitle };
+  }
+  return copy;
+}
+
+export function descriptionLines(description: string): [string, string] {
+  const parts = description.replace(/\r/g, "").split("\n");
+  return [parts[0] ?? "", parts[1] ?? ""];
+}
+
+export function invoiceTitleForPrint(title: string, pastDue: boolean): string {
+  const trimmed = title.trim() || "membership renewal";
+  if (!pastDue || /past due/i.test(trimmed)) return trimmed;
+  return `${trimmed} - PAST DUE`;
+}
+
+/** Past-due notices bump a stock "$35.00" (or "$25.00") inside an edited label. */
+export function labelWithLateFee(label: string, basePrice: number, lateFee: number, pastDue: boolean): string {
+  if (!pastDue) return label;
+  const from = `$${basePrice}.00`;
+  const to = `$${basePrice + lateFee}.00`;
+  return label.includes(from) ? label.replace(from, to) : label;
+}
+
+export type PrintedInvoiceCopy = {
+  title: string;
+  memberLabel: string;
+  seniorLabel: string;
+  descriptionLine1: string;
+  descriptionLine2: string;
+};
+
+/** Text that actually prints, with the season heading and past-due fee applied. */
+export function resolveInvoiceCopy(options: InvoiceOptions, season: string): PrintedInvoiceCopy {
+  const pastDue = options.pastDue ?? false;
+  const lateFee = options.lateFee ?? 10;
+  const baseMember = options.memberPrice ?? INVOICE_MEMBER_PRICE;
+  const baseSenior = options.seniorPrice ?? INVOICE_SENIOR_PRICE;
+  const copy = invoiceCopyForSeason(options.copy ?? defaultInvoiceCopy(season), season);
+  const [descriptionLine1, descriptionLine2] = descriptionLines(copy.description);
+  return {
+    title: invoiceTitleForPrint(copy.title, pastDue),
+    memberLabel: labelWithLateFee(copy.memberLabel, baseMember, lateFee, pastDue),
+    seniorLabel: labelWithLateFee(copy.seniorLabel, baseSenior, lateFee, pastDue),
+    descriptionLine1,
+    descriptionLine2,
+  };
+}
+
+export function readStoredInvoiceCopy(season: string): InvoiceCopy {
+  const base = defaultInvoiceCopy(season);
+  try {
+    const raw = localStorage.getItem(INVOICE_COPY_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<InvoiceCopy>;
+    return invoiceCopyForSeason(
+      {
+        title: typeof parsed.title === "string" ? parsed.title : base.title,
+        memberLabel: typeof parsed.memberLabel === "string" ? parsed.memberLabel : base.memberLabel,
+        seniorLabel: typeof parsed.seniorLabel === "string" ? parsed.seniorLabel : base.seniorLabel,
+        description: typeof parsed.description === "string" ? parsed.description : base.description,
+      },
+      season
+    );
+  } catch {
+    return base;
+  }
+}
 
 const RETURN_ADDRESS = [
   "P.O. Box 271718",
@@ -83,7 +193,7 @@ export function todayShort(now = new Date()): string {
   return `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`;
 }
 
-type ResolvedOptions = Required<Omit<InvoiceOptions, "winLeftIn" | "winTopIn">>;
+type ResolvedOptions = Required<Omit<InvoiceOptions, "winLeftIn" | "winTopIn" | "copy">> & PrintedInvoiceCopy;
 
 function invoiceSheetHtml(m: InvoiceMember, o: ResolvedOptions): string {
   const recipientLines = [m.name1, m.name2, m.addressLine1, m.addressLine2, m.cityStateZip]
@@ -94,9 +204,6 @@ function invoiceSheetHtml(m: InvoiceMember, o: ResolvedOptions): string {
 
   const returnLines = RETURN_ADDRESS.map((l) => escapeHtml(l)).join("<br>");
 
-  const title = o.pastDue
-    ? `${escapeHtml(o.season)} membership renewal - PAST DUE`
-    : `${escapeHtml(o.season)} membership renewal`;
   const subtitle = o.pastDue
     ? `<div class="inv-subtitle">Included is a $${o.lateFee}.00 late fee.</div>`
     : "";
@@ -104,14 +211,14 @@ function invoiceSheetHtml(m: InvoiceMember, o: ResolvedOptions): string {
   return `
   <div class="inv-sheet">
     <div class="inv-box">
-      <div class="inv-title">${title}</div>
+      <div class="inv-title">${escapeHtml(o.title)}</div>
       ${subtitle}
       <div class="inv-prices">
-        <span>&#9744;&nbsp; $${o.memberPrice}.00 Member</span>
-        <span>&#9744;&nbsp; $${o.seniorPrice}.00 Senior Citizen</span>
+        <span><span class="inv-cb">&#9744;</span>${escapeHtml(o.memberLabel)}</span>
+        <span><span class="inv-cb">&#9744;</span>${escapeHtml(o.seniorLabel)}</span>
       </div>
-      <div class="inv-center">Checks payable: Citizen&#39;s Oil Co-op, Inc. or go to oilco-op.com. Thank you.</div>
-      <div class="inv-center inv-note">Please email meredith@oilco-op.com if you are no longer using the Co-op.</div>
+      <div class="inv-center">${escapeHtml(o.descriptionLine1)}</div>
+      <div class="inv-center inv-note">${escapeHtml(o.descriptionLine2)}</div>
     </div>
 
     <div class="inv-meta">
@@ -146,17 +253,19 @@ function paginate(sheets: string[]): string {
 
 /** Full printable HTML document, three invoice sheets per letter page. */
 export function buildMembershipInvoiceDocument(members: InvoiceMember[], options: InvoiceOptions = {}): string {
-  const baseMember = options.memberPrice ?? 35;
-  const baseSenior = options.seniorPrice ?? 25;
+  const baseMember = options.memberPrice ?? INVOICE_MEMBER_PRICE;
+  const baseSenior = options.seniorPrice ?? INVOICE_SENIOR_PRICE;
   const lateFee = options.lateFee ?? 10;
   const pastDue = options.pastDue ?? false;
+  const season = options.season || currentMembershipSeason();
   const o: ResolvedOptions = {
-    season: options.season || currentMembershipSeason(),
+    season,
     memberPrice: baseMember + (pastDue ? lateFee : 0),
     seniorPrice: baseSenior + (pastDue ? lateFee : 0),
     pastDue,
     lateFee,
     dateStr: options.dateStr || todayShort(),
+    ...resolveInvoiceCopy(options, season),
   };
 
   const body = members.length
@@ -194,10 +303,14 @@ export function buildMembershipInvoiceDocument(members: InvoiceMember[], options
       max-width: 6.4in;
       margin: 0 auto 14px;
     }
-    .inv-title { text-align: center; font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+    .inv-title { text-align: center; font-size: 16px; font-weight: 700; margin-bottom: 4px; line-height: 22px; height: 22px; white-space: nowrap; overflow: hidden; }
     .inv-subtitle { text-align: center; font-size: 13px; margin-bottom: 8px; }
-    .inv-prices { display: flex; justify-content: center; gap: 48px; font-size: 13px; font-weight: 600; margin: 8px 0; }
-    .inv-center { text-align: center; font-size: 12.5px; margin-bottom: 6px; }
+    .inv-prices { display: flex; justify-content: center; align-items: center; gap: 48px; font-size: 13px; font-weight: 600; margin: 8px 0; height: 18px; }
+    .inv-prices > span { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; height: 18px; }
+    .inv-prices > span:first-child { width: 148px; }
+    .inv-prices > span:last-child { width: 196px; }
+    .inv-cb { flex: 0 0 auto; }
+    .inv-center { text-align: center; font-size: 12.5px; margin-bottom: 6px; line-height: 16px; height: 16px; white-space: nowrap; overflow: hidden; }
     .inv-note { margin-bottom: 0; }
 
     .inv-meta { display: flex; justify-content: space-between; align-items: flex-start; margin: 6px 2px 22px; }

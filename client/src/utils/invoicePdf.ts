@@ -12,7 +12,10 @@ import { jsPDF } from "jspdf";
 import {
   type InvoiceMember,
   type InvoiceOptions,
+  INVOICE_MEMBER_PRICE,
+  INVOICE_SENIOR_PRICE,
   currentMembershipSeason,
+  resolveInvoiceCopy,
   todayShort,
 } from "./invoice";
 
@@ -47,7 +50,20 @@ type Resolved = {
   dateStr: string;
   winLeftIn: number;
   winTopIn: number;
+  title: string;
+  memberLabel: string;
+  seniorLabel: string;
+  descriptionLine1: string;
+  descriptionLine2: string;
 };
+
+/** Keep a line on its baseline. Long wording is clipped with an ellipsis instead of wrapping onto the next row. */
+function fitLine(doc: jsPDF, text: string, maxIn: number): string {
+  if (!text || doc.getTextWidth(text) <= maxIn) return text;
+  let s = text;
+  while (s.length > 1 && doc.getTextWidth(`${s}…`) > maxIn) s = s.slice(0, -1);
+  return `${s}…`;
+}
 
 function drawSheet(doc: jsPDF, m: InvoiceMember, o: Resolved, sheetTop: number) {
   // ---- Box + its contents ----
@@ -57,13 +73,10 @@ function drawSheet(doc: jsPDF, m: InvoiceMember, o: Resolved, sheetTop: number) 
 
   const draw: Array<() => void> = [];
 
-  // Title
+  // Title — one line, centered on a fixed baseline.
   draw.push(() => {
     doc.setFont("helvetica", "bold").setFontSize(12.5);
-    const title = o.pastDue
-      ? `${o.season} membership renewal - PAST DUE`
-      : `${o.season} membership renewal`;
-    doc.text(title, BOX_CX, titleY, { align: "center" });
+    doc.text(fitLine(doc, o.title, BOX_W - 0.36), BOX_CX, titleY, { align: "center" });
   });
   const titleY = y;
   y += pt(14);
@@ -86,12 +99,11 @@ function drawSheet(doc: jsPDF, m: InvoiceMember, o: Resolved, sheetTop: number) 
   draw.push(() => {
     doc.setFont("helvetica", "bold").setFontSize(10.5);
     const cb = 0.12;
-    // Member (left column)
+    // Squares stay put. Label text grows to the right and stops before the next square.
     doc.rect(1.95, priceY - cb, cb, cb);
-    doc.text(`$${o.memberPrice}.00 Member`, 2.18, priceY, { align: "left" });
-    // Senior (right column)
+    doc.text(fitLine(doc, o.memberLabel, 4.55 - 2.18 - 0.08), 2.18, priceY, { align: "left" });
     doc.rect(4.55, priceY - cb, cb, cb);
-    doc.text(`$${o.seniorPrice}.00 Senior Citizen`, 4.78, priceY, { align: "left" });
+    doc.text(fitLine(doc, o.seniorLabel, BOX_X + BOX_W - 4.78 - 0.12), 4.78, priceY, { align: "left" });
   });
   y += pt(15);
 
@@ -99,25 +111,15 @@ function drawSheet(doc: jsPDF, m: InvoiceMember, o: Resolved, sheetTop: number) 
   const checksY = y;
   draw.push(() => {
     doc.setFont("helvetica", "normal").setFontSize(9.5);
-    doc.text(
-      "Checks payable: Citizen's Oil Co-op, Inc. or go to oilco-op.com. Thank you.",
-      BOX_CX,
-      checksY,
-      { align: "center" }
-    );
+    doc.text(fitLine(doc, o.descriptionLine1, BOX_W - 0.36), BOX_CX, checksY, { align: "center" });
   });
   y += pt(13);
 
-  // "No longer using the Co-op" line
+  // Second description line — always this baseline, even when the line is blank.
   const emailY = y;
   draw.push(() => {
     doc.setFont("helvetica", "normal").setFontSize(9.5);
-    doc.text(
-      "Please email meredith@oilco-op.com if you are no longer using the Co-op.",
-      BOX_CX,
-      emailY,
-      { align: "center" }
-    );
+    doc.text(fitLine(doc, o.descriptionLine2, BOX_W - 0.36), BOX_CX, emailY, { align: "center" });
   });
   y += pt(2);
 
@@ -176,12 +178,13 @@ function drawSheet(doc: jsPDF, m: InvoiceMember, o: Resolved, sheetTop: number) 
 }
 
 function resolve(options: InvoiceOptions): Resolved {
-  const baseMember = options.memberPrice ?? 35;
-  const baseSenior = options.seniorPrice ?? 25;
+  const baseMember = options.memberPrice ?? INVOICE_MEMBER_PRICE;
+  const baseSenior = options.seniorPrice ?? INVOICE_SENIOR_PRICE;
   const lateFee = options.lateFee ?? 10;
   const pastDue = options.pastDue ?? false;
+  const season = options.season || currentMembershipSeason();
   return {
-    season: options.season || currentMembershipSeason(),
+    season,
     memberPrice: baseMember + (pastDue ? lateFee : 0),
     seniorPrice: baseSenior + (pastDue ? lateFee : 0),
     pastDue,
@@ -190,6 +193,7 @@ function resolve(options: InvoiceOptions): Resolved {
     // Window nudge knobs — offsets from the base recipient position, in inches.
     winLeftIn: options.winLeftIn ?? 0,
     winTopIn: options.winTopIn ?? 0,
+    ...resolveInvoiceCopy(options, season),
   };
 }
 
